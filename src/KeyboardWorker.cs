@@ -12,7 +12,7 @@ namespace KeyHoldMacro
     {
         None = 0, Requested = 1, PreparePoint = 2, CancelCountdown = 3, CloseEditor = 4,
         SessionChanged = 5, Suspend = 6, ActionPoint = 7, KeyCapture = 8, Focus = 9,
-        F8 = 10, F12 = 11, Point = 12, Empty = 20, NeedsRelease = 21, PhysicalKey = 22,
+        F8 = 10, F12 = 11, Point = 12, RecordReady = 13, PresetStop = 14, CaptureCancelled = 15, Empty = 20, NeedsRelease = 21, PhysicalKey = 22,
         Mouse = 23, Keyboard = 24, DisplayChanged = 25, OutsideDisplay = 26,
         Foreground = 27, Cursor = 28, Thread = 29
     }
@@ -36,6 +36,12 @@ namespace KeyHoldMacro
 
     [StructLayout(LayoutKind.Sequential)]
     internal struct WorkerBinding { public int Key, First, Count; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct WorkerHand
+    {
+        public int Left, Top, Right, Bottom, Count, Key1, Key2, Key3, Key4, Key5;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     internal struct WorkerStep { public int Kind, Key, X, Y, Duration, Gap; }
@@ -66,25 +72,98 @@ namespace KeyHoldMacro
     {
         public readonly WorkerBinding[] Bindings;
         public readonly WorkerStep[] Steps;
+        public readonly WorkerHand Hand;
         public readonly int Suppress, PauseOnFocusLoss;
-        public WorkerSnapshot(Profile profile)
+        public WorkerSnapshot(Profile profile, PresetKeys presets = null)
         {
             profile.Validate();
+            var b = BattleSettings.Resolve(profile.Battle);
+            int Slot(int i) => KeyCatalog.Keys[b.SlotKeys[b.Reverse && i < b.Slots ? b.Slots - 1 - i : i]];
+            Hand = new WorkerHand { Left = b.Left, Top = b.Top, Right = b.Right, Bottom = b.Bottom,
+                Count = b.Slots, Key1 = Slot(0), Key2 = Slot(1), Key3 = Slot(2), Key4 = Slot(3), Key5 = Slot(4) };
             List<WorkerBinding> bindings = new List<WorkerBinding>();
             List<WorkerStep> steps = new List<WorkerStep>();
+            void Bind(int id, Macro macro)
+            {
+                int first = steps.Count;
+                b.CheckBinding(macro);
+                Compile(steps, macro, b);
+                bindings.Add(new WorkerBinding { Key = id, First = first, Count = steps.Count - first });
+            }
+            var reserved = presets?.Reserved(profile.DisablePresets);
+            if (presets != null && !profile.DisablePresets)
+                foreach (var role in PresetKeys.Roles)
+                    if (!PresetKeys.Global(role) && presets.Presets[role].Enabled)
+                        Bind(presets.Id(role), PresetKeys.ActionFor(role));
             foreach (Macro macro in profile.Macros)
             {
-                if (!macro.Enabled) continue;
-                int first = steps.Count;
-                foreach (MacroAction action in macro.BeforeActions) steps.Add(Step(action));
-                steps.Add(new WorkerStep { Kind = macro.MouseMode == "Click" ? 2 : 4, X = macro.X, Y = macro.Y,
-                    Duration = macro.MainDurationMs, Gap = macro.AfterActions.Count == 0 ? 0 : macro.AfterMainDelayMs });
-                foreach (MacroAction action in macro.AfterActions) steps.Add(Step(action));
-                bindings.Add(new WorkerBinding { Key = KeyCatalog.Keys[macro.Key], First = first, Count = steps.Count - first });
+                int vk = KeyCatalog.Keys[macro.Key];
+                if (macro.Enabled && reserved?.Contains(vk) != true) Bind(vk, macro);
             }
             Bindings = bindings.ToArray(); Steps = steps.ToArray();
             Suppress = profile.SuppressKeys ? 1 : 0; PauseOnFocusLoss = profile.PauseOnFocusLoss ? 1 : 0;
         }
+        // Numeric opcodes are validated again in rust/src/lib.rs.
+        private static void Compile(List<WorkerStep> steps, Macro m, BattleSettings b)
+        {
+            const int Tap = 1, Click = 2, Hold = 4, Here = 5, Visit = 6, Return = 7,
+                Loop = 8, HandKey = 9, Pulse = 10, PulseClick = 11, ReturnOnUp = 12, Position = 13;
+            const int Esc = 27;
+            int skill = KeyCatalog.Keys[m.SkillKey ?? "1"];
+            void Add(int kind, int gap = 0, int duration = 1, int key = 0) =>
+                steps.Add(new WorkerStep { Kind = kind, Key = key, X = m.X, Y = m.Y, Duration = duration, Gap = gap });
+
+            switch (m.Technique)
+            {
+                case Technique.Custom:
+                    foreach (MacroAction action in m.BeforeActions) steps.Add(Step(action));
+                    Add(m.MouseMode == "Click" ? Click : Hold, m.AfterActions.Count == 0 ? 0 : m.AfterMainDelayMs, m.MainDurationMs);
+                    foreach (MacroAction action in m.AfterActions) steps.Add(Step(action));
+                    break;
+                case Technique.FastPlay:
+                    Add(Tap, b.KeyToClickMs, b.KeyHoldMs, skill);
+                    Add(Here, b.CycleMs, b.ClickHoldMs);
+                    Add(Loop);
+                    break;
+                case Technique.SkillRepeat:
+                case Technique.ClickRepeat:
+                    if (m.Technique == Technique.SkillRepeat) Add(Pulse, b.RepeatClickMs, key: skill);
+                    Add(PulseClick, m.Technique == Technique.SkillRepeat ? b.RepeatCycleMs : b.MouseCycleMs);
+                    Add(Loop);
+                    break;
+                case Technique.FixedHold:
+                    Add(Hold, b.PinMs);
+                    Add(Loop);
+                    break;
+                case Technique.PointReturn:
+                    Add(Position, gap: 1);
+                    Add(Click, duration: b.PointHoldMs);
+                    Add(ReturnOnUp, b.PointReturnMs);
+                    Add(Return);
+                    break;
+                case Technique.FrameFast:
+                case Technique.FrameSlow:
+                    Add(Pulse, m.Technique == Technique.FrameFast ? b.FastEscMs : b.SlowEscMs, key: Esc);
+                    Add(Pulse, key: Esc);
+                    break;
+                case Technique.PausePlay:
+                    Add(Pulse, b.OpenKeyMs, key: Esc);
+                    Add(Pulse, b.OpenClickMs, key: skill);
+                    Add(PulseClick, b.OpenEscMs);
+                    Add(Pulse, key: Esc);
+                    break;
+                case Technique.HandTarget:
+                    Add(HandKey, b.TargetDownMs);
+                    Add(Visit, b.TargetReturnMs, b.TargetHoldMs);
+                    Add(Return, b.TargetCycleMs);
+                    Add(Loop);
+                    break;
+                case Technique.Skill: Add(Pulse, key: skill); break;
+                case Technique.Pause: Add(Pulse, key: Esc); break;
+                default: throw new ArgumentException(L.T("战斗动作或选牌键无效。"));
+            }
+        }
+
         private static WorkerStep Step(MacroAction action)
         {
             return new WorkerStep { Kind = action.Kind == "KeyTap" ? 1 : action.Kind == "Click" ? 2 : 3,
@@ -98,11 +177,13 @@ namespace KeyHoldMacro
         private readonly object gate = new object();
         private readonly WorkerHandle handle;
 
+        private PresetKeys presets;
+
         public KeyboardWorker()
         {
             try
             {
-                if (Api.kh_abi_version() != 2) throw ComponentError(null);
+                if (Api.kh_abi_version() != 4) throw ComponentError(null);
                 int[] keys = new int[KeyCatalog.Keys.Count]; KeyCatalog.Keys.Values.CopyTo(keys, 0);
                 uint error;
                 IntPtr value = Api.kh_create(keys, keys.Length, out error);
@@ -128,12 +209,12 @@ namespace KeyHoldMacro
 
         public void Start(Profile profile, IntPtr foreground, int version)
         {
-            WorkerSnapshot snapshot = new WorkerSnapshot(profile);
+            WorkerSnapshot snapshot = new WorkerSnapshot(profile, presets);
             lock (gate)
             {
                 if (handle.IsClosed) return;
                 int result = Api.kh_start(handle, foreground, version, snapshot.Bindings, snapshot.Bindings.Length,
-                    snapshot.Steps, snapshot.Steps.Length, snapshot.Suppress, snapshot.PauseOnFocusLoss);
+                    snapshot.Steps, snapshot.Steps.Length, snapshot.Suppress, snapshot.PauseOnFocusLoss, in snapshot.Hand);
                 if (result == 0) throw new InvalidOperationException(L.T("后台监听线程已停止，请重新启动程序。"));
                 if (result < 0) throw new InvalidOperationException(L.T("后台组件无法读取宏配置。"));
             }
@@ -141,6 +222,24 @@ namespace KeyHoldMacro
 
         public void Stop(WorkerReason reason, bool confirmStop = false)
         { lock (gate) if (!handle.IsClosed) Api.kh_stop(handle, (int)reason, confirmStop ? 1 : 0); }
+
+        internal void SetPresets(PresetKeys keys)
+        {
+            keys.Validate();
+            lock (gate)
+            {
+                if (handle.IsClosed || Api.kh_set_shortcuts(handle, keys.Id("global_stop"), keys.Id("record")) == 0)
+                    throw new InvalidOperationException(L.T("后台监听线程已停止，请重新启动程序。"));
+                presets = keys;
+            }
+        }
+
+        internal void CapturePreset()
+        {
+            lock (gate)
+                if (handle.IsClosed || Api.kh_capture_preset(handle) == 0)
+                    throw new InvalidOperationException(L.T("后台监听线程已停止，请重新启动程序。"));
+        }
 
         public void CaptureKey()
         {
@@ -169,6 +268,7 @@ namespace KeyHoldMacro
                 case 4: kind = "error"; break;
                 case 5: kind = "point"; break;
                 case 6: kind = "key"; break;
+                case 7: kind = "preset"; break;
                 default: throw ComponentError(null);
             }
             return new WorkerEvent { Kind = kind, Reason = (WorkerReason)e.Reason,
@@ -191,6 +291,9 @@ namespace KeyHoldMacro
                 case WorkerReason.Focus: return L.T("已暂停：前台窗口发生变化。回到目标应用后按 F8。");
                 case WorkerReason.F8: return L.T("已暂停（F8）。");
                 case WorkerReason.F12: return L.T("已紧急停止并释放鼠标（F12）。");
+                case WorkerReason.CaptureCancelled: return L.T("录入已取消或超时。");
+                case WorkerReason.RecordReady: return L.T("请单击目标位置取点，F12 取消。");
+                case WorkerReason.PresetStop: return L.T("已通过预设按键紧急停止。");
                 case WorkerReason.Point: return L.T("已取点；宏保持暂停。按 F8 启用。");
                 case WorkerReason.Empty: return L.T("至少启用一个宏后才能开始。");
                 case WorkerReason.NeedsRelease: return L.T("输入释放尚未成功，请先按 F12 重试。");
@@ -235,9 +338,13 @@ namespace KeyHoldMacro
             public static extern int kh_request_start(WorkerHandle handle);
             [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
             public static extern int kh_start(WorkerHandle handle, IntPtr foreground, int version,
-                [In] WorkerBinding[] bindings, int count, [In] WorkerStep[] steps, int stepCount, int suppress, int pause);
+                [In] WorkerBinding[] bindings, int count, [In] WorkerStep[] steps, int stepCount, int suppress, int pause, in WorkerHand hand);
             [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
             public static extern void kh_stop(WorkerHandle handle, int reason, int confirm);
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+            public static extern int kh_set_shortcuts(WorkerHandle handle, int stop, int record);
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+            public static extern int kh_capture_preset(WorkerHandle handle);
             [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
             public static extern int kh_capture_key(WorkerHandle handle);
             [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]

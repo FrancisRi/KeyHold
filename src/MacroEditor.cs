@@ -8,6 +8,7 @@ namespace KeyHoldMacro
     internal sealed class MacroEditor : FluentWindow
     {
         private readonly Macro original;
+        private readonly BattleSettings timing;
         private readonly ComboBox mode = new FluentComboBox();
         private readonly FluentTabs tabs = new FluentTabs();
         private readonly Label durationCaption = Caption("");
@@ -19,8 +20,9 @@ namespace KeyHoldMacro
         private readonly Action cancelPoint;
         public Macro Result { get; private set; }
 
-        public MacroEditor(Macro macro, Action<Action<int, int>> capture, Action cancel)
+        public MacroEditor(Macro macro, Action<Action<int, int>> capture, Action cancel, BattleSettings settings = null)
         {
+            timing = BattleSettings.Resolve(settings);
             original = macro.Clone(); preparePoint = capture; cancelPoint = cancel;
             Text = L.F("KeyHold · {0} 个性化设置", macro.Key);
             ClientSize = new Size(1140, 820); MinimumSize = new Size(1000, 720);
@@ -54,8 +56,8 @@ namespace KeyHoldMacro
             options.Controls.Add(modeHelp, 0, 2); options.SetColumnSpan(modeHelp, 3); mainCard.Controls.Add(options); root.Controls.Add(mainCard, 0, 1);
 
             FluentCard sequenceInfo = new FluentCard { Dock = DockStyle.Fill, Padding = new Padding(16, 8, 16, 8), Margin = new Padding(0, 0, 0, 10) };
-            Label explanation = FluentUi.Text(L.F("前置动作  →  原坐标动作  →  后置动作\r\n短按会完成序列；新键、暂停或 F12 可取消。默认时长 {0} ms，间隔 {1} ms。",
-                MacroAction.DefaultDurationMs, MacroAction.DefaultGapMs), 9F, true);
+            Label explanation = FluentUi.Text(L.F("前置动作  →  原坐标动作  →  后置动作\r\n新动作的按住 / 间隔（ms）  按键 {0} / {1}    点击 {2} / {3}    移动后等待 {4}",
+                timing.KeyHoldMs, timing.KeyToClickMs, timing.ClickHoldMs, timing.CycleMs, timing.PinMs), 9F, true);
             explanation.Dock = DockStyle.Fill; explanation.AutoSize = false; sequenceInfo.Controls.Add(explanation); root.Controls.Add(sequenceInfo, 0, 2);
             tabs.Dock = DockStyle.Fill; tabs.Margin = new Padding(0);
             tabs.AddPage(Page(L.T("前置动作（原坐标之前）"), before), L.T("前置动作（原坐标之前）")); tabs.AddPage(Page(L.T("后置动作（原坐标之后）"), after), L.T("后置动作（原坐标之后）"));
@@ -159,7 +161,10 @@ namespace KeyHoldMacro
         private void Add(DataGridView grid, string kind)
         {
             if (grid.Rows.Count >= 10) { note.Text = L.T("前置和后置分别最多 10 个动作。"); return; }
-            int i = grid.Rows.Add(kind, kind == L.T("按键点按") ? "1" : "", original.X, original.Y, MacroAction.DefaultDurationMs, MacroAction.DefaultGapMs);
+            bool tap = kind == L.T("按键点按");
+            int duration = tap ? timing.KeyHoldMs : timing.ClickHoldMs;
+            int gap = tap ? timing.KeyToClickMs : kind == L.T("移动坐标") ? timing.PinMs : timing.CycleMs;
+            int i = grid.Rows.Add(kind, tap ? "1" : "", original.X, original.Y, duration, gap);
             grid.CurrentCell = grid.Rows[i].Cells["kind"]; SetEditable(grid.Rows[i]);
         }
         private void Swap(DataGridView grid, int delta)

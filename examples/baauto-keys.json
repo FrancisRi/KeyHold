@@ -1,0 +1,136 @@
+{
+  "schema": "baauto-rs-keys-v2",
+  "presets": {
+    "global_stop": {
+      "hotkey": "Ctrl+F9",
+      "enabled": true
+    },
+    "record": {
+      "hotkey": "Ctrl+F10",
+      "enabled": true
+    },
+    "skill_1": {
+      "hotkey": "w",
+      "enabled": true
+    },
+    "skill_2": {
+      "hotkey": "e",
+      "enabled": true
+    },
+    "skill_3": {
+      "hotkey": "r",
+      "enabled": true
+    },
+    "skill_4": {
+      "hotkey": "t",
+      "enabled": true
+    },
+    "skill_5": {
+      "hotkey": "y",
+      "enabled": true
+    },
+    "spam_1": {
+      "hotkey": "2",
+      "enabled": true
+    },
+    "spam_2": {
+      "hotkey": "3",
+      "enabled": true
+    },
+    "spam_3": {
+      "hotkey": "4",
+      "enabled": true
+    },
+    "spam_4": {
+      "hotkey": "5",
+      "enabled": true
+    },
+    "spam_5": {
+      "hotkey": "6",
+      "enabled": true
+    },
+    "pause": {
+      "hotkey": "Space",
+      "enabled": true
+    },
+    "frame_fast": {
+      "hotkey": "Down",
+      "enabled": true
+    },
+    "frame_slow": {
+      "hotkey": "Up",
+      "enabled": true
+    },
+    "auto": {
+      "hotkey": "XButton1",
+      "enabled": true
+    },
+    "speed": {
+      "hotkey": "XButton2",
+      "enabled": true
+    },
+    "click_spam": {
+      "hotkey": "RButton",
+      "enabled": true
+    },
+    "card_1": {
+      "hotkey": "a",
+      "enabled": true
+    },
+    "card_2": {
+      "hotkey": "s",
+      "enabled": true
+    },
+    "card_3": {
+      "hotkey": "d",
+      "enabled": true
+    },
+    "card_4": {
+      "hotkey": "f",
+      "enabled": true
+    },
+    "card_5": {
+      "hotkey": "g",
+      "enabled": true
+    }
+  },
+  "timing": {
+    "identity": {
+      "game_version": "",
+      "window_mode": "fullscreen_16_9",
+      "fps": "",
+      "sync": "",
+      "machine": "",
+      "conditions": "unverified template"
+    },
+    "source": "manual",
+    "verified": false,
+    "frame_fast": {
+      "esc_gap_ms": 16
+    },
+    "frame_slow": {
+      "esc_gap_ms": 50
+    },
+    "spam": {
+      "key_to_click_ms": 0,
+      "click_to_next_ms": 16
+    },
+    "click_spam": {
+      "click_to_next_ms": 16
+    },
+    "card": {
+      "esc_to_key_ms": 10,
+      "key_to_click_ms": 0,
+      "click_to_esc_ms": 0
+    },
+    "point": {
+      "maintain_period_ms": 16
+    },
+    "point_card": {
+      "key_to_down_ms": 0,
+      "down_to_up_ms": 16,
+      "up_to_return_ms": 16,
+      "return_to_next_ms": 16
+    }
+  }
+}

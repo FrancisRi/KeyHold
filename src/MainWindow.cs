@@ -62,17 +62,30 @@ public sealed partial class MainWindow : Window, IDisposable
             SoundEnabled.IsChecked = soundOn;
             Localize();
             LoadProfile(new Profile(), null);
+#if DIALOG_TESTS
+            worker = null;
+            notifications = null;
+            WireCommands();
+            Root.Loaded += (_, _) => RunDialogTests();
+#else
             Directory.CreateDirectory(profileFolder);
+            LoadPresetFile();
             RefreshProfiles();
             TryLoadLast();
             WireCommands();
+            Root.Loaded += (_, _) =>
+            {
+                if (NeedsConfirmation()) DispatcherQueue.TryEnqueue(() => RunCommand(EditTiming, modal: true));
+            };
 
             worker = new KeyboardWorker();
+            worker.SetPresets(presets);
             notifications = new WorkerNotifications(DrainWorkerEvents);
             worker.SetNotificationWindow(notifications.Handle);
             SystemEvents.SessionSwitch += SessionChanged;
             SystemEvents.PowerModeChanged += PowerChanged;
             tray.Visible = true;
+#endif
             RefreshCursor();
             cursorTimer.Start();
         }
@@ -117,6 +130,8 @@ public sealed partial class MainWindow : Window, IDisposable
 
     private void Localize()
     {
+        timingDialog = handDialog = null;
+        presetEditor = null;
         Shell.Language = L.Language;
         Heading.Text = L.T("宏配置");
         Shortcuts.Text = L.T("F6 取点   ·   F8 启停   ·   F12 急停");
@@ -135,11 +150,16 @@ public sealed partial class MainWindow : Window, IDisposable
         PauseOnFocus.Content = L.T("切换前台窗口时自动暂停");
         SoundEnabled.Content = L.T("状态提示音");
         TestSoundButton.Content = L.T("试听提示音");
+        TimingButton.Content = L.T("启动前确认 · 时序");
+        UsePresets.Content = L.T("启用战斗预设");
+        PresetButton.Content = L.T("预设按键");
+        RefreshPresets();
+        HandButton.Content = L.T("手牌校准");
         MappingHeading.Text = L.T("键位映射");
-        MappingHint.Text = L.T("新键接管只移动、不松左键；短按完成个性化序列。每组最多 15 个宏，坐标为桌面物理像素。");
+        MappingHint.Text = L.T("每组最多 15 个宏。按住类可连续接管。出牌使用选牌键，固定点位和手牌定点用 F6 取目标坐标。");
         RecordButton.Content = L.T("录入选中行按键");
         CaptureButton.Content = L.T("准备取点（F6）");
-        CustomizeButton.Content = L.T("个性化设置");
+        CustomizeButton.Content = L.T("编辑选中功能");
         ClearButton.Content = L.T("清空选中行");
         StopButton.Content = L.T("立即停止 · F12");
         TrayButton.Content = L.T("最小化到托盘");
@@ -198,6 +218,11 @@ public sealed partial class MainWindow : Window, IDisposable
         SoundEnabled.Checked += (_, _) => ChangeSound();
         SoundEnabled.Unchecked += (_, _) => ChangeSound();
         TestSoundButton.Click += (_, _) => PreviewSound();
+        UsePresets.Checked += (_, _) => MarkDirty();
+        UsePresets.Unchecked += (_, _) => MarkDirty();
+        PresetButton.Click += (_, _) => RunCommand(EditPresets, modal: true);
+        TimingButton.Click += (_, _) => RunCommand(EditTiming, modal: true);
+        HandButton.Click += (_, _) => RunCommand(CalibrateHand, modal: true);
         CustomizeButton.Click += (_, _) => QueueEditMacro(selectedRow);
         ClearButton.Click += (_, _) => { rows[selectedRow].Load(null); MarkDirty(); };
         CaptureButton.Click += (_, _) =>
@@ -221,10 +246,12 @@ public sealed partial class MainWindow : Window, IDisposable
 
     private void SetRunning(bool value)
     {
+        bool changed = running != value;
         running = value;
         RunState.Text = value ? L.T("●  运行中") : L.T("●  已暂停");
         tray.Text = value ? L.T("KeyHold：运行中（F12 停止）") : L.T("KeyHold：已暂停");
-        UpdateCommandAvailability();
+        // Stop acknowledgements also arrive when a paused dialog opens or captures a point.
+        if (changed) UpdateCommandAvailability();
     }
 
     private void UpdateCommandAvailability()
@@ -232,12 +259,12 @@ public sealed partial class MainWindow : Window, IDisposable
         bool editable = !running && !busy;
         foreach (Control control in new Control[] { SavedProfiles, ProfileName, LoadButton, SaveButton, NewButton,
             ImportButton, ExportButton, FolderButton, SuppressKeys, PauseOnFocus, SoundEnabled, TestSoundButton,
-            RecordButton, CaptureButton, CustomizeButton, ClearButton, LanguageChoice, StartButton })
+            PresetButton, UsePresets, TimingButton, HandButton, RecordButton, CaptureButton, CustomizeButton, ClearButton, LanguageChoice, StartButton })
             control.IsEnabled = editable;
         foreach (var row in rows) row.SetEditable(editable);
     }
 
-    private async void RunCommand(Func<Task> command)
+    private async void RunCommand(Func<Task> command, bool modal = false)
     {
         if (disposed || busy || running || editor != null) return;
         busy = true;
@@ -246,13 +273,15 @@ public sealed partial class MainWindow : Window, IDisposable
             CancelCountdown();
             worker.Stop(WorkerReason.CancelCountdown);
         }
-        UpdateCommandAvailability();
+        // ContentDialog already blocks the owner. Keep the busy guard for F8 and
+        // reentrancy without forcing visual-state transitions on all 15 rows.
+        if (!modal) UpdateCommandAvailability();
         try { await command(); }
         catch (Exception ex) { ReportError(ex.Message); }
         finally
         {
             busy = false;
-            if (!disposed) UpdateCommandAvailability();
+            if (!disposed && !modal) UpdateCommandAvailability();
         }
     }
 
@@ -331,17 +360,23 @@ public sealed partial class MainWindow : Window, IDisposable
     private void EditMacro(int index)
     {
         if (running || busy || editor != null) return;
+        if (rows[index].Mode != Technique.Custom)
+        {
+            RunCommand(rows[index].Mode == Technique.HandTarget ? CalibrateHand : EditTiming, modal: true);
+            return;
+        }
         try
         {
             EmergencyStop(false);
             SelectRow(index);
-            var macro = rows[index].Read(forEditor: true);
+            var timing = BattleSettings.Resolve(battle);
+            var macro = rows[index].Read(timing, forEditor: true);
             if (macro == null) throw new ArgumentException(L.T("请先为该行选择宏按键。"));
             using var dialog = new MacroEditor(macro, receive =>
             {
                 worker.Stop(WorkerReason.ActionPoint);
                 actionPoint = receive;
-            }, () => actionPoint = null);
+            }, () => actionPoint = null, timing);
             editor = dialog;
             // Keep the independent editor modal, with the actual WinUI HWND as owner.
             if (dialog.ShowDialog(new WindowOwner(hwnd)) == Forms.DialogResult.OK)
@@ -366,7 +401,12 @@ public sealed partial class MainWindow : Window, IDisposable
         }
         try
         {
-            GetProfile();
+            if (NeedsConfirmation())
+            {
+                RunCommand(EditTiming, modal: true);
+                return;
+            }
+            GetStartProfile();
             pendingPointRow = null;
             countdownVersion = worker.NewStartRequest();
             countdown.Restart();
@@ -393,7 +433,7 @@ public sealed partial class MainWindow : Window, IDisposable
         if (countdownVersion != worker.StartVersion) return;
         try
         {
-            worker.Start(GetProfile(), Native.GetForegroundWindow(), countdownVersion);
+            worker.Start(GetStartProfile(), Native.GetForegroundWindow(), countdownVersion);
             HideToTray();
         }
         catch (Exception ex) { ReportError(ex.Message); }
@@ -428,7 +468,7 @@ public sealed partial class MainWindow : Window, IDisposable
                     if (e.StartVersion != worker.StartVersion) break;
                     CancelCountdown();
                     if (editor != null || busy) { worker.Stop(WorkerReason.CloseEditor); break; }
-                    try { worker.Start(GetProfile(), e.Window, e.StartVersion); }
+                    try { worker.Start(GetStartProfile(), e.Window, e.StartVersion); }
                     catch (Exception ex) { ReportError(ex.Message); }
                     break;
                 case "running":
@@ -440,7 +480,9 @@ public sealed partial class MainWindow : Window, IDisposable
                     CancelCountdown();
                     SetRunning(false);
                     Status.Text = e.Text;
-                    if (e.Reason == WorkerReason.F12) { actionPoint = null; pendingPointRow = null; }
+                    if (e.Reason != WorkerReason.KeyCapture) presetEditor?.EndCapture();
+                    if (e.Reason is WorkerReason.F12 or WorkerReason.PresetStop or WorkerReason.CaptureCancelled) { actionPoint = null; pendingPointRow = null; }
+                    if (e.Reason == WorkerReason.RecordReady && !busy && editor == null) pendingPointRow = selectedRow;
                     break;
                 case "point":
                     SetRunning(false);
@@ -459,6 +501,9 @@ public sealed partial class MainWindow : Window, IDisposable
                     MarkDirty();
                     tray.ShowBalloonTip(1500, L.T("已读取鼠标坐标"), Picked.Text, Forms.ToolTipIcon.Info);
                     break;
+                case "preset":
+                    presetEditor?.Receive(e.Key, e.X);
+                    break;
                 case "key":
                     if (editor != null || busy) break;
                     string key = KeyCatalog.Keys.FirstOrDefault(k => k.Value == e.Key).Key;
@@ -467,6 +512,7 @@ public sealed partial class MainWindow : Window, IDisposable
                     Status.Text = L.F("第 {0} 行按键已录入。", recordingRow + 1);
                     break;
                 case "error":
+                    presetEditor?.EndCapture();
                     feedback.Clear();
                     CancelCountdown();
                     actionPoint = null;

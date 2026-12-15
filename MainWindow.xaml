@@ -84,7 +84,17 @@
                     </Border>
                     <Border Style="{StaticResource Card}">
                         <StackPanel Spacing="10">
-                            <TextBlock x:Name="MappingHeading" Style="{StaticResource SectionHeading}" />
+                            <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="12">
+                                <TextBlock x:Name="MappingHeading" Style="{StaticResource SectionHeading}" VerticalAlignment="Center" />
+                                <TextBlock x:Name="BattleSummary" Grid.Column="1" Style="{StaticResource SecondaryText}" VerticalAlignment="Center" />
+                                <Button x:Name="TimingButton" Grid.Column="2" Style="{StaticResource CommandButton}" AutomationProperties.AutomationId="BattleTiming" />
+                                <Button x:Name="HandButton" Grid.Column="3" Style="{StaticResource CommandButton}" AutomationProperties.AutomationId="CalibrateHand" />
+                            </Grid>
+                            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                                <CheckBox x:Name="UsePresets" MinWidth="0" AutomationProperties.AutomationId="UsePresets" />
+                                <TextBlock x:Name="PresetSummary" Grid.Column="1" Style="{StaticResource SecondaryText}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                <Button x:Name="PresetButton" Grid.Column="2" Style="{StaticResource CommandButton}" AutomationProperties.AutomationId="PresetKeys" />
+                            </Grid>
                             <Grid ColumnDefinitions="*,*,*,*" ColumnSpacing="8">
                                 <Button x:Name="RecordButton" Style="{StaticResource CommandButton}" />
                                 <Button x:Name="CaptureButton" Grid.Column="1" Style="{StaticResource CommandButton}" />

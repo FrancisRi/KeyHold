@@ -16,12 +16,18 @@
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <Version>0.5.0</Version>
+    <Version>0.6.0</Version>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(DialogTests)' == 'true'">
+    <DefineConstants>$(DefineConstants);DIALOG_TESTS</DefineConstants>
+    <AssemblyName>KeyHold.DialogTests</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="tests\WinUiDialogTests.cs" Condition="'$(DialogTests)' == 'true'" />
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WindowsForms" />
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260921001" />
     <Compile Include="src\**\*.cs" />
+    <EmbeddedResource Include="examples\baauto-keys.json" LogicalName="KeyHold.PresetKeys" />
     <EmbeddedResource Include="assets\KeyHold.ico" LogicalName="KeyHold.AppIcon" />
     <Content Include="assets\KeyHold.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>

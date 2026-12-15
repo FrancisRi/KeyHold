@@ -10,6 +10,7 @@ use std::time::Duration;
 #[derive(Default)]
 struct Fake {
     time: Duration,
+    cursor: Option<Point>,
     foreground: isize,
     events: Vec<String>,
     fail_press: bool,
@@ -26,7 +27,23 @@ impl Output for Fake {
     fn is_down(&self, key: Key) -> bool {
         self.physical == Some(key)
     }
+    fn cursor(&self) -> Result<Point> {
+        Ok(self.cursor.unwrap_or((-100, 75)))
+    }
+    fn press_here(&mut self) -> Result<()> {
+        self.events.push("here".into());
+        Ok(())
+    }
+    fn pulse_key(&mut self, key: Key) -> Result<()> {
+        self.press_key(key)?;
+        self.release_key(key)
+    }
+    fn pulse_click(&mut self) -> Result<()> {
+        self.press_here()?;
+        self.release_mouse()
+    }
     fn press_at(&mut self, (x, y): Point) -> Result<()> {
+        self.cursor = Some((x, y));
         self.events.push(format!("down:{x},{y}"));
         if self.fail_press {
             Err(Error::Mouse(1))
@@ -35,6 +52,7 @@ impl Output for Fake {
         }
     }
     fn move_to(&mut self, (x, y): Point) -> Result<()> {
+        self.cursor = Some((x, y));
         self.events.push(format!("move:{x},{y}"));
         Ok(())
     }
@@ -68,9 +86,6 @@ impl Platform for Fake {
     }
     fn own_window(&self, window: isize) -> bool {
         window == 99
-    }
-    fn cursor(&self) -> Result<Point> {
-        Ok((-100, 75))
     }
     fn validate_point(&self, point: Point) -> Result<()> {
         if point.0 == 10000 {
@@ -520,6 +535,7 @@ fn f6_and_key_capture_are_paused_and_keep_pairs() {
     let mut w = worker();
     enable(&mut w, simple());
     assert!(w.key(69, true));
+    w.platform.cursor = Some((-100, 75)); // User moves before capturing.
     press(&mut w, 0x75);
     let captured = events(&w);
     assert_eq!(
@@ -556,4 +572,320 @@ fn f8_pause_and_shutdown_clean_up_without_replaying() {
     assert_eq!((pause[0].reason, pause[0].cue), (Reason::F8 as i32, 2));
     w.shutdown();
     assert_eq!(w.platform.events, ["down:100,200", "move:-300,400", "up"]);
+}
+
+fn repeat() -> Action {
+    action(Kind::Loop, 1, 0)
+}
+
+#[test]
+fn fastest_play_uses_four_phases_and_cancels_on_release() {
+    let plan = vec![
+        action(Kind::Tap(49), 7, 8),
+        action(Kind::Here, 9, 10),
+        repeat(),
+    ];
+    let (mut e, mut out) = engine(HashMap::from([(81, plan)]));
+    assert!(e.key_event(&mut out, 81, true).unwrap());
+    e.key_event(&mut out, 81, true).unwrap();
+    assert_eq!(out.events, ["key-down:49"]);
+    for at in [7, 15, 24, 34] {
+        assert_eq!(e.deadline(), Some(ms(at)));
+        advance(&mut e, &mut out, at);
+    }
+    assert_eq!(
+        out.events,
+        ["key-down:49", "key-up:49", "here", "up", "key-down:49"]
+    );
+    assert!(e.key_event(&mut out, 81, false).unwrap());
+    advance(&mut e, &mut out, 999);
+    assert_eq!(out.events.last().unwrap(), "key-up:49");
+    assert!(!e.needs_release() && e.deadline().is_none());
+}
+
+#[test]
+fn pin_refreshes_and_transfers_without_an_extra_click() {
+    let mut plans = simple();
+    plans.insert(81, vec![action(Kind::Hold((5, 6)), 1, 16), repeat()]);
+    let (mut e, mut out) = engine(plans);
+    e.key_event(&mut out, 69, true).unwrap();
+    e.key_event(&mut out, 81, true).unwrap();
+    advance(&mut e, &mut out, 16);
+    e.key_event(&mut out, 69, false).unwrap();
+    e.key_event(&mut out, 81, false).unwrap();
+    advance(&mut e, &mut out, 32);
+    assert_eq!(out.events, ["down:100,200", "move:5,6", "move:5,6", "up"]);
+}
+
+#[test]
+fn double_escape_and_opening_finish_once_even_after_short_tap() {
+    let esc = |gap| action(Kind::Pulse(27), 1, gap);
+    let mut plans = simple();
+    plans.insert(81, vec![esc(16), esc(0)]);
+    plans.insert(
+        82,
+        vec![
+            esc(10),
+            action(Kind::Pulse(50), 1, 0),
+            action(Kind::PulseClick, 1, 0),
+            esc(0),
+        ],
+    );
+    let (mut e, mut out) = engine(plans);
+    e.key_event(&mut out, 81, true).unwrap();
+    e.key_event(&mut out, 81, false).unwrap();
+    advance(&mut e, &mut out, 15);
+    assert_eq!(out.events.len(), 2);
+    advance(&mut e, &mut out, 16);
+    assert_eq!(
+        out.events,
+        ["key-down:27", "key-up:27", "key-down:27", "key-up:27"]
+    );
+    out.events.clear();
+    e.key_event(&mut out, 82, true).unwrap();
+    advance(&mut e, &mut out, 26);
+    e.key_event(&mut out, 82, true).unwrap();
+    advance(&mut e, &mut out, 999);
+    assert_eq!(
+        out.events,
+        [
+            "key-down:27",
+            "key-up:27",
+            "key-down:50",
+            "key-up:50",
+            "here",
+            "up",
+            "key-down:27",
+            "key-up:27"
+        ]
+    );
+}
+
+#[test]
+fn hand_target_waits_off_hand_reselects_and_restores_on_release() {
+    let hand = crate::engine::Hand {
+        left: -300,
+        top: 10,
+        right: 0,
+        bottom: 100,
+        count: 3,
+        keys: [51, 50, 49, 0, 0],
+    };
+    let plan = vec![
+        action(Kind::HandKey(hand), 1, 0),
+        action(Kind::Visit((25, 70)), 16, 16),
+        action(Kind::Return, 1, 16),
+        repeat(),
+    ];
+    let mut plans = simple();
+    plans.insert(81, plan);
+    let (mut e, mut out) = engine(plans);
+    e.key_event(&mut out, 69, true).unwrap();
+    out.cursor = Some((-301, 50));
+    e.key_event(&mut out, 81, true).unwrap();
+    assert_eq!(out.events, ["down:100,200", "up"]);
+    out.events.clear();
+    out.cursor = Some((-200, 10));
+    advance(&mut e, &mut out, 16);
+    assert_eq!(out.events, ["key-down:50", "key-up:50", "down:25,70"]);
+    advance(&mut e, &mut out, 32);
+    advance(&mut e, &mut out, 48);
+    assert_eq!(out.cursor, Some((-200, 10)));
+    out.cursor = Some((0, 100));
+    advance(&mut e, &mut out, 64);
+    e.key_event(&mut out, 81, false).unwrap();
+    assert_eq!(
+        &out.events[5..],
+        ["key-down:49", "key-up:49", "down:25,70", "up", "move:0,100"]
+    );
+    assert_eq!(e.deadline(), None);
+}
+
+#[test]
+fn point_return_waits_for_release_and_respects_manual_motion() {
+    let plan = vec![
+        action(Kind::Position((7, 8)), 1, 1),
+        action(Kind::Click((7, 8)), 10, 0),
+        action(Kind::ReturnOnUp, 1, 50),
+        action(Kind::Return, 1, 0),
+    ];
+    let (mut e, mut out) = engine(HashMap::from([(81, plan)]));
+    e.key_event(&mut out, 81, true).unwrap();
+    assert_eq!(out.events, ["move:7,8"]);
+    assert_eq!(e.deadline(), Some(ms(1)));
+    advance(&mut e, &mut out, 1);
+    assert_eq!(e.deadline(), Some(ms(11)));
+    advance(&mut e, &mut out, 11);
+    advance(&mut e, &mut out, 100);
+    assert_eq!(out.events, ["move:7,8", "down:7,8", "up"]);
+    e.key_event(&mut out, 81, false).unwrap();
+    assert_eq!(e.deadline(), Some(ms(150)));
+    advance(&mut e, &mut out, 150);
+    assert_eq!(out.cursor, Some((-100, 75)));
+    e.key_event(&mut out, 81, true).unwrap();
+    e.key_event(&mut out, 81, false).unwrap();
+    advance(&mut e, &mut out, 151);
+    advance(&mut e, &mut out, 161);
+    out.cursor = Some((42, 42));
+    advance(&mut e, &mut out, 211);
+    assert_eq!(out.cursor, Some((42, 42)));
+    assert_eq!(e.active_key, None);
+}
+
+#[test]
+fn emergency_cancels_held_click_and_retries_failed_pulse_release() {
+    let mut w = worker();
+    enable(
+        &mut w,
+        HashMap::from([(81, vec![action(Kind::Here, 20, 10), repeat()])]),
+    );
+    w.key(81, true);
+    press(&mut w, 0x7b);
+    w.platform.time = ms(100);
+    assert_eq!(w.service(), None);
+    assert_eq!(w.platform.events, ["here", "up"]);
+    let (mut e, mut out) = engine(HashMap::from([(
+        81,
+        vec![
+            action(Kind::Pulse(49), 1, 0),
+            action(Kind::PulseClick, 1, 16),
+            repeat(),
+        ],
+    )]));
+    out.fail_key_up = true;
+    assert!(e.key_event(&mut out, 81, true).is_err());
+    assert!(e.needs_release() && !e.enabled);
+    out.fail_key_up = false;
+    e.stop(&mut out).unwrap();
+    assert!(!e.needs_release());
+    assert!(!out.events.iter().any(|v| v == "here"));
+}
+
+#[test]
+fn repeat_stops_in_the_gap_and_does_not_restart_when_superseded() {
+    let mut plans = simple();
+    plans.insert(
+        81,
+        vec![
+            action(Kind::Pulse(49), 1, 5),
+            action(Kind::PulseClick, 1, 16),
+            repeat(),
+        ],
+    );
+    let (mut e, mut out) = engine(plans);
+    e.key_event(&mut out, 81, true).unwrap();
+    e.key_event(&mut out, 81, false).unwrap();
+    advance(&mut e, &mut out, 5);
+    assert_eq!(out.events, ["key-down:49", "key-up:49"]);
+    e.key_event(&mut out, 81, true).unwrap();
+    advance(&mut e, &mut out, 10);
+    e.key_event(&mut out, 69, true).unwrap();
+    advance(&mut e, &mut out, 26);
+    e.key_event(&mut out, 81, false).unwrap();
+    e.key_event(&mut out, 69, false).unwrap();
+    assert_eq!(&out.events[4..], ["here", "up", "down:100,200", "up"]);
+}
+
+#[test]
+fn exact_mouse_chords_keep_their_release_after_modifiers_change() {
+    let mut w = worker();
+    enable(
+        &mut w,
+        HashMap::from([
+            (0x1102, vec![action(Kind::PulseClick, 1, 16), repeat()]),
+            (0x1002, vec![action(Kind::Pulse(65), 1, 0)]),
+        ]),
+    );
+    assert!(!w.key(162, true));
+    assert!(!w.key(160, true));
+    assert!(!w.mouse_button(2, true, (1, 2)));
+    assert!(!w.mouse_button(2, false, (1, 2)));
+    assert!(!w.key(160, false));
+    assert!(w.mouse_button(2, true, (1, 2)));
+    assert!(!w.key(162, false));
+    assert!(w.mouse_button(2, true, (1, 2)));
+    assert!(w.mouse_button(2, false, (1, 2)));
+    w.service();
+    assert_eq!(w.platform.events, ["here", "up"]);
+    press(&mut w, 2);
+    assert_eq!(&w.platform.events[2..], ["key-down:65", "key-up:65"]);
+}
+
+#[test]
+fn preset_stop_invalidates_start_and_releases_even_with_extra_modifiers() {
+    let mut w = worker();
+    enable(&mut w, simple());
+    assert!(w.key(69, true));
+    let ticket = w.shared.ticket();
+    assert!(!w.key(163, true));
+    assert!(!w.key(161, true));
+    assert!(w.key(120, true));
+    assert_ne!(ticket, w.shared.ticket());
+    assert!(!w.key(163, false));
+    assert!(w.key(120, true));
+    assert!(w.key(120, false));
+    assert!(w.key(69, false));
+    let stopped = events(&w);
+    assert_eq!(stopped.len(), 1);
+    assert_eq!(stopped[0].reason, Reason::PresetStop as i32);
+    assert_eq!(w.platform.events, ["down:100,200", "up"]);
+}
+
+#[test]
+fn record_consumes_only_one_physical_click_and_can_be_cancelled() {
+    let mut w = worker();
+    assert!(!w.mouse_button(1, true, (0, 0)));
+    assert!(!w.mouse_button(1, false, (0, 0)));
+    w.key(162, true);
+    press(&mut w, 121);
+    w.key(162, false);
+    assert_eq!(events(&w)[0].reason, Reason::RecordReady as i32);
+    assert!(w.mouse_button(1, true, (-72, 85)));
+    assert!(w.mouse_button(1, false, (0, 0)));
+    let point = events(&w)[0];
+    assert_eq!((point.kind, point.x, point.y), (POINT, -72, 85));
+    assert!(!w.mouse_button(1, true, (0, 0)));
+    assert!(!w.mouse_button(1, false, (0, 0)));
+    w.command(Command::Shortcuts(0x178, 70));
+    press(&mut w, 70);
+    press(&mut w, 0x7b);
+    assert!(!w.mouse_button(1, true, (0, 0)));
+    assert!(w.platform.events.is_empty());
+}
+
+#[test]
+fn preset_capture_reads_keyboard_modifiers_and_side_buttons() {
+    let mut w = worker();
+    w.command(Command::CapturePreset);
+    w.key(164, true);
+    w.key(92, true);
+    assert!(w.mouse_button(5, true, (0, 0)));
+    assert!(w.mouse_button(5, false, (0, 0)));
+    let capture = events(&w).pop().unwrap();
+    assert_eq!((capture.kind, capture.key, capture.x), (7, 5, 12));
+    assert!(!w.mouse_button(6, true, (0, 0)));
+}
+
+#[test]
+fn preset_capture_expires_and_rejects_a_changed_target() {
+    let mut w = worker();
+    w.command(Command::CapturePreset);
+    assert_eq!(w.service(), Some(Duration::from_secs(15)));
+    w.platform.time = Duration::from_secs(15);
+    assert_eq!(w.service(), None);
+    assert!(!w.key(69, true));
+    assert!(!w.key(69, false));
+    w.key(162, true);
+    press(&mut w, 121);
+    w.platform.foreground = 43;
+    assert!(w.mouse_button(1, true, (10, 50)));
+    assert!(w.mouse_button(1, false, (10, 50)));
+    press(&mut w, 121);
+    press(&mut w, 27);
+    assert!(!w.mouse_button(1, true, (0, 0)));
+    w.command(Command::CapturePreset);
+    press(&mut w, 120);
+    let log = events(&w);
+    assert!(log.iter().all(|e| e.kind == STOPPED));
+    assert_eq!(log.last().unwrap().reason, Reason::PresetStop as i32);
 }

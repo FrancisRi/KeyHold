@@ -204,24 +204,25 @@ fn send(inputs: &[Input], failure: fn(u32) -> Error) -> Result<()> {
     }
 }
 
-fn send_key(key: Key, up: bool) -> Result<()> {
+fn key_input(key: Key, up: bool) -> Input {
     let extended = matches!(key, 33..=40 | 45 | 46 | 111);
     let flags = (u32::from(up) << 1) | u32::from(extended);
-    send(
-        &[Input {
-            kind: 1,
-            data: InputData {
-                keyboard: KeyInput {
-                    vk: key as u16,
-                    scan: 0,
-                    flags,
-                    time: 0,
-                    extra: EXTRA,
-                },
+    Input {
+        kind: 1,
+        data: InputData {
+            keyboard: KeyInput {
+                vk: key as u16,
+                scan: 0,
+                flags,
+                time: 0,
+                extra: EXTRA,
             },
-        }],
-        Error::Keyboard,
-    )
+        },
+    }
+}
+
+fn send_key(key: Key, up: bool) -> Result<()> {
+    send(&[key_input(key, up)], Error::Keyboard)
 }
 
 #[derive(Clone, Copy)]
@@ -233,6 +234,26 @@ impl Output for Windows {
     }
     fn is_down(&self, key: Key) -> bool {
         unsafe { GetAsyncKeyState(key as i32) < 0 }
+    }
+    fn cursor(&self) -> Result<Point> {
+        let mut point = WinPoint::default();
+        if unsafe { GetCursorPos(&mut point) } != 0 {
+            Ok((point.x, point.y))
+        } else {
+            Err(Error::Cursor(unsafe { GetLastError() }))
+        }
+    }
+    fn press_here(&mut self) -> Result<()> {
+        send(&[mouse_input(0, 0, 2)], Error::Mouse)
+    }
+    fn pulse_key(&mut self, key: Key) -> Result<()> {
+        send(
+            &[key_input(key, false), key_input(key, true)],
+            Error::Keyboard,
+        )
+    }
+    fn pulse_click(&mut self) -> Result<()> {
+        send(&[mouse_input(0, 0, 2), mouse_input(0, 0, 4)], Error::Mouse)
     }
     fn press_at(&mut self, point: Point) -> Result<()> {
         send(&[mouse_move(point)?, mouse_input(0, 0, 2)], Error::Mouse)
@@ -260,14 +281,6 @@ impl Platform for Windows {
         unsafe {
             GetWindowThreadProcessId(window, &mut pid);
             pid == GetCurrentProcessId()
-        }
-    }
-    fn cursor(&self) -> Result<Point> {
-        let mut point = WinPoint::default();
-        if unsafe { GetCursorPos(&mut point) } != 0 {
-            Ok((point.x, point.y))
-        } else {
-            Err(Error::Cursor(unsafe { GetLastError() }))
         }
     }
     fn validate_point(&self, (x, y): Point) -> Result<()> {
@@ -307,44 +320,91 @@ unsafe extern "system" fn foreground_proc(
     });
 }
 
-unsafe extern "system" fn hook_proc(code: i32, wp: usize, lp: isize) -> isize {
-    if code == 0 && lp != 0 && matches!(wp, 0x100 | 0x101 | 0x104 | 0x105) {
-        let event = &*(lp as *const KeyboardHook);
-        if event.flags & 0x10 == 0 {
-            // Ignore injected events before borrowing thread-local state.
-            let result = catch_unwind(AssertUnwindSafe(|| {
-                STATE.with(|state| {
-                    if let Ok(mut state) = state.try_borrow_mut() {
-                        if let Some(worker) = state.as_mut() {
-                            if !worker.shared.quit.load(Ordering::Acquire) {
-                                return worker.key(event.vk as usize, matches!(wp, 0x100 | 0x104));
-                            }
-                        }
-                    }
-                    false
-                })
-            }));
-            match result {
-                Ok(true) => return 1,
-                Ok(false) => {}
-                Err(_) => {
-                    // Release program-owned inputs and stop at the pump boundary.
-                    // Even failure reporting cannot unwind through a Win32 callback.
-                    let _ = catch_unwind(AssertUnwindSafe(|| {
-                        STATE.with(|state| {
-                            if let Ok(mut state) = state.try_borrow_mut() {
-                                if let Some(worker) = state.as_mut() {
-                                    worker.shared.quit.store(true, Ordering::Release);
-                                    worker.thread_failed(0);
-                                }
-                            }
-                        })
-                    }));
+#[repr(C)]
+struct MouseHook {
+    point: WinPoint,
+    data: u32,
+    flags: u32,
+    time: u32,
+    extra: usize,
+}
+
+fn mouse_key(message: usize, data: u32) -> Option<(Key, bool)> {
+    let key = match message {
+        0x201 | 0x202 => 1,
+        0x204 | 0x205 => 2,
+        0x207 | 0x208 => 4,
+        0x20b | 0x20c => match data >> 16 {
+            1 => 5,
+            2 => 6,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some((key, matches!(message, 0x201 | 0x204 | 0x207 | 0x20b)))
+}
+
+unsafe extern "system" fn mouse_proc(code: i32, wp: usize, lp: isize) -> isize {
+    if code == 0 && lp != 0 && wp != 0x200 {
+        let event = &*(lp as *const MouseHook);
+        if event.flags & 3 == 0 {
+            if let Some((key, down)) = mouse_key(wp, event.data) {
+                if dispatch_input(|worker| {
+                    worker.mouse_button(key, down, (event.point.x, event.point.y))
+                }) {
+                    return 1;
                 }
             }
         }
     }
     CallNextHookEx(0, code, wp, lp)
+}
+
+unsafe extern "system" fn hook_proc(code: i32, wp: usize, lp: isize) -> isize {
+    if code == 0 && lp != 0 && matches!(wp, 0x100 | 0x101 | 0x104 | 0x105) {
+        let event = &*(lp as *const KeyboardHook);
+        if event.flags & 0x10 == 0 {
+            // Ignore injected events before borrowing thread-local state.
+            if dispatch_input(|worker| worker.key(event.vk as usize, matches!(wp, 0x100 | 0x104))) {
+                return 1;
+            }
+        }
+    }
+    CallNextHookEx(0, code, wp, lp)
+}
+
+fn dispatch_input(dispatch: impl FnOnce(&mut Worker<Windows>) -> bool) -> bool {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        STATE.with(|state| {
+            if let Ok(mut state) = state.try_borrow_mut() {
+                if let Some(worker) = state.as_mut() {
+                    if !worker.shared.quit.load(Ordering::Acquire) {
+                        return dispatch(worker);
+                    }
+                }
+            }
+            false
+        })
+    }));
+    match result {
+        Ok(true) => return true,
+        Ok(false) => {}
+        Err(_) => {
+            // Release program-owned inputs and stop at the pump boundary.
+            // Even failure reporting cannot unwind through a Win32 callback.
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                STATE.with(|state| {
+                    if let Ok(mut state) = state.try_borrow_mut() {
+                        if let Some(worker) = state.as_mut() {
+                            worker.shared.quit.store(true, Ordering::Release);
+                            worker.thread_failed(0);
+                        }
+                    }
+                })
+            }));
+        }
+    }
+    false
 }
 
 struct Wake(Handle);
@@ -544,6 +604,15 @@ fn run(
         let _ = ready.send(Err(unsafe { GetLastError() }));
         return;
     }
+    let mouse = unsafe { SetWindowsHookExW(14, Some(mouse_proc), module, 0) };
+    if mouse == 0 {
+        let error = unsafe { GetLastError() };
+        unsafe {
+            UnhookWindowsHookEx(hook);
+        }
+        let _ = ready.send(Err(error));
+        return;
+    }
     let foreground_watch = ForegroundWatch::new(&wake);
     STATE.with(|state| {
         *state.borrow_mut() = Some(Worker::new(
@@ -570,6 +639,7 @@ fn run(
         }
     });
     unsafe {
+        UnhookWindowsHookEx(mouse);
         UnhookWindowsHookEx(hook);
     }
     shared.dead.store(true, Ordering::Release);
@@ -711,4 +781,14 @@ fn foreground_callback_coalesces_wake_signals_until_serviced() {
     assert_eq!(poll(), 0);
     FOREGROUND_WAKE.with(|slot| slot.set(0));
     FOREGROUND_CHANGED.with(|changed| changed.set(false));
+}
+
+#[test]
+fn physical_mouse_buttons() {
+    assert_eq!(size_of::<MouseHook>(), 32);
+    assert_eq!(mouse_key(0x20b, 1 << 16), Some((5, true)));
+    assert_eq!(mouse_key(0x20c, 2 << 16), Some((6, false)));
+    assert_eq!(mouse_key(0x204, 0), Some((2, true)));
+    assert_eq!(mouse_key(0x208, 0), Some((4, false)));
+    assert_eq!(mouse_key(0x20a, 0), None);
 }

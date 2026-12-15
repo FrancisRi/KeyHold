@@ -1,5 +1,7 @@
 using System;
 using System.Drawing;
+using System.Linq;
+using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
@@ -292,10 +294,85 @@ internal static class UiTests
         }
         catch (Exception ex) { Console.WriteLine(ex.GetBaseException().Message); return 1; }
     }
+    private static void TestPresets()
+    {
+        var keys = PresetKeys.Defaults();
+        keys.Validate();
+        Check(keys.Presets.Count == 23 && keys.Presets.Values.All(x => x.Enabled), "all BAauto defaults enabled");
+        Check(keys.Id("global_stop") == 0x178 && keys.Id("record") == 0x179, "global defaults");
+        var profile = new Profile();
+        var snapshot = new WorkerSnapshot(profile, keys);
+        Check(snapshot.Bindings.Length == 21, "presets work without custom macros");
+        WorkerStep[] Plan(int id)
+        {
+            var binding = snapshot.Bindings.Single(b => b.Key == id);
+            return snapshot.Steps.Skip(binding.First).Take(binding.Count).ToArray();
+        }
+        for (int i = 0; i < 5; i++)
+        {
+            var skill = Plan("WERTY"[i]).Single();
+            Check(skill.Kind == 10 && skill.Key == 49 + i, "skill taps " + i);
+            var spam = Plan(50 + i);
+            Check(spam.Select(s => s.Kind).SequenceEqual(new[] { 10, 11, 8 }) && spam[0].Key == 49 + i &&
+                spam[0].Gap == 0 && spam[1].Gap == 16, "repeat " + i);
+            var card = Plan("ASDFG"[i]);
+            Check(card.Select(s => s.Kind).SequenceEqual(new[] { 10, 10, 11, 10 }) &&
+                card.Select(s => s.Key).SequenceEqual(new[] { 27, 49 + i, 0, 27 }) &&
+                card.Select(s => s.Gap).SequenceEqual(new[] { 10, 0, 0, 0 }), "card " + i);
+        }
+        Check(Plan(32).Single().Key == 27 && Plan(40)[0].Gap == 16 && Plan(38)[0].Gap == 50, "pause presets");
+        Check(Plan(5).Single().Key == 65 && Plan(6).Single().Key == 83 && Plan(2)[0].Kind == 11 &&
+            Plan(2)[0].Gap == 16 && Plan(2)[1].Kind == 8, "mouse defaults");
+        profile.Macros.Add(new Macro { Key = "E", Technique = Technique.HandTarget });
+        Check(new WorkerSnapshot(profile, keys).Bindings.Length == 21, "conflicting row skipped before calibration");
+        keys.Presets["skill_2"].Enabled = false;
+        profile.Macros[0].Technique = Technique.Custom;
+        snapshot = new WorkerSnapshot(profile, keys);
+        Check(Plan(69)[0].Kind == 4, "disabling preset restores custom row");
+        profile.DisablePresets = true;
+        Check(new WorkerSnapshot(ProfileStore.Deserialize(ProfileStore.Serialize(profile)), keys).Bindings.Length == 1,
+            "per-profile switch persists");
+        profile = new Profile();
+        foreach (char key in "BCHIJKLMNOPQUVX") profile.Macros.Add(new Macro { Key = key.ToString() });
+        keys = PresetKeys.Defaults();
+        Check(new WorkerSnapshot(profile, keys).Bindings.Length == 36, "all custom rows and presets fit");
+        foreach (var key in new[] { "=Ctrl+Shift+q", "Alt+Win+XButton2", "PgDn", "MButton", "VKBA" })
+            Check(PresetChord.Format(PresetChord.Parse(key)) == key, "roundtrip " + key);
+        Check(PresetChord.Overlaps(0x141, 0x241) && !PresetChord.Overlaps(0x1141, 0x241), "exact and subset modifiers");
+        void Invalid(string role, string hotkey)
+        {
+            var invalid = keys.Copy();
+            invalid.Presets[role].Hotkey = hotkey;
+            try { invalid.Validate(); }
+            catch (ArgumentException) { Check(true, "invalid " + hotkey); return; }
+            throw new Exception("Accepted invalid preset " + hotkey);
+        }
+        Invalid("skill_1", "Ctrl+e");
+        Invalid("skill_1", "VK01");
+        Invalid("skill_1", "F12");
+        Invalid("skill_1", "Ctrl+Ctrl+b");
+        Invalid("skill_1", "1");
+        Invalid("record", "MButton");
+        Invalid("global_stop", null);
+        string path = Path.Combine(AppContext.BaseDirectory, "test-keys.json");
+        try
+        {
+            keys.Presets["auto"].Hotkey = "=Ctrl+XButton1";
+            keys.Save(path);
+            keys.Save(path, new BattleSettings { FastEscMs = 19, MouseCycleMs = 57, RepeatCycleMs = 25 });
+            var read = PresetKeys.Read(path);
+            var b = read.ReadTiming(new BattleSettings { KeyHoldMs = 88, Left = 100, Right = 200, Bottom = 50 });
+            Check(read.Id("auto") == 0x1105 && b.FastEscMs == 19 && b.MouseCycleMs == 57 && b.RepeatCycleMs == 25 &&
+                b.Left == 100 && b.KeyHoldMs == 88, "preset overwrite and independent timing import");
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
     private static void TestWorkerBridge()
     {
+        TestPresets();
         Type api = typeof(KeyboardWorker).GetNestedType("Api", BindingFlags.NonPublic);
-        Check((uint)api.GetMethod("kh_abi_version").Invoke(null, null) == 2u,
+        Check((uint)api.GetMethod("kh_abi_version").Invoke(null, null) == 4u,
             "actual Rust DLL loads without starting a hook");
         bool besideRunner = false;
         using (System.Diagnostics.Process process = System.Diagnostics.Process.GetCurrentProcess())
@@ -303,7 +380,7 @@ internal static class UiTests
                 if (String.Equals(module.FileName, System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "keyhold_worker.dll"),
                     StringComparison.OrdinalIgnoreCase)) { besideRunner = true; break; }
         Check(besideRunner, "native component is resolved next to the test executable rather than the working directory");
-        Check(Marshal.SizeOf(typeof(WorkerBinding)) == 12 && Marshal.SizeOf(typeof(WorkerStep)) == 24 &&
+        Check(Marshal.SizeOf(typeof(WorkerHand)) == 40 && Marshal.SizeOf(typeof(WorkerBinding)) == 12 && Marshal.SizeOf(typeof(WorkerStep)) == 24 &&
             Marshal.SizeOf(typeof(WorkerNativeEvent)) == 40, "managed layout matches the Rust x64 ABI");
         Profile profile = new Profile { SuppressKeys = false, PauseOnFocusLoss = false };
         Macro macro = new Macro { Key = "E", X = -100, Y = 250, MainDurationMs = 45, AfterMainDelayMs = 11 };
@@ -322,6 +399,56 @@ internal static class UiTests
         macro.AfterActions.Clear();
         Check(new WorkerSnapshot(profile).Steps[1].Gap == 0 && snapshot.Steps.Length == 3,
             "main action has no trailing gap without postfix; snapshots are independent");
+        Profile example = ProfileStore.Read(System.IO.Path.Combine(AppContext.BaseDirectory, "battle.json"));
+        Check(example.Version == 3 && example.Macros.Count == 15 && new WorkerSnapshot(example).Bindings.Length == 12,
+            "battle example compiles with all three uncalibrated target bindings disabled");
+        var b = new BattleSettings { RefreshHz = 144, VSync = true, Left = 10, Top = 20,
+            Right = 310, Bottom = 120, Reverse = true };
+        profile.Battle = b;
+        macro.Technique = Technique.FastPlay; macro.SkillKey = "3";
+        WorkerStep[] steps = new WorkerSnapshot(profile).Steps;
+        Check(steps.Length == 3 && steps[0].Key == 51 && steps[0].Duration == 7 && steps[0].Gap == 7 &&
+            steps[1].Kind == 5 && steps[1].Duration == 7 && steps[1].Gap == 7 && steps[2].Kind == 8,
+            "fast play replaces custom delays with all four recommended phases");
+        b.Automatic = false; b.KeyHoldMs = 11; b.KeyToClickMs = 12; b.ClickHoldMs = 13; b.CycleMs = 14;
+        steps = new WorkerSnapshot(profile).Steps;
+        Check(steps[0].Duration == 11 && steps[0].Gap == 12 && steps[1].Duration == 13 && steps[1].Gap == 14,
+            "manual phases survive compilation");
+        macro.Technique = Technique.HandTarget;
+        snapshot = new WorkerSnapshot(profile);
+        Check(snapshot.Hand.Count == 3 && snapshot.Hand.Key1 == 51 && snapshot.Hand.Key3 == 49 &&
+            snapshot.Steps[0].Kind == 9 && snapshot.Steps[1].X == -100 && snapshot.Steps[1].Gap == 16 &&
+            snapshot.Steps[2].Kind == 7 && snapshot.Steps[3].Kind == 8, "hand selection and target return plan");
+        b.Slots = 5;
+        Check(new WorkerSnapshot(profile).Hand.Key1 == 53, "reverse five-slot layout");
+        macro.Technique = Technique.PausePlay;
+        steps = new WorkerSnapshot(profile).Steps;
+        Check(steps.Length == 4 && steps[0].Key == 27 && steps[0].Gap == 10 && steps[1].Key == 51 &&
+            steps[2].Kind == 11 && steps[3].Key == 27, "pause play ends with Escape and never loops");
+        macro.Technique = Technique.FrameSlow;
+        Check(new WorkerSnapshot(profile).Steps[0].Gap == 50, "slow frame gap");
+        macro.Technique = Technique.FrameFast;
+        Check(new WorkerSnapshot(profile).Steps[0].Gap == 16, "fast frame gap");
+        macro.Technique = Technique.SkillRepeat;
+        steps = new WorkerSnapshot(profile).Steps;
+        Check(steps.Length == 3 && steps[0].Kind == 10 && steps[1].Kind == 11 && steps[1].Gap == 16 &&
+            steps[2].Kind == 8, "skill repeat uses immediate taps");
+        b.RepeatClickMs = 5; b.RepeatCycleMs = 0; b.MouseCycleMs = 23;
+        steps = new WorkerSnapshot(profile).Steps;
+        Check(steps[0].Gap == 5 && steps[1].Gap == 0, "skill repeat can wait only between key and click");
+        macro.Technique = Technique.ClickRepeat;
+        steps = new WorkerSnapshot(profile).Steps;
+        Check(steps.Length == 2 && steps[0].Kind == 11 && steps[0].Gap == 23 && steps[1].Kind == 8,
+            "mouse repeat uses its own interval");
+        macro.Technique = Technique.FixedHold;
+        steps = new WorkerSnapshot(profile).Steps;
+        Check(steps.Length == 2 && steps[0].Kind == 4 && steps[0].Gap == 16 && steps[1].Kind == 8,
+            "fixed hold repeats the move without repeated presses");
+        macro.Technique = Technique.PointReturn;
+        steps = new WorkerSnapshot(profile).Steps;
+        Check(steps.Length == 4 && steps[0].Kind == 13 && steps[0].Gap == 1 &&
+            steps[1].Kind == 2 && steps[1].Duration == 10 && steps[2].Kind == 12 &&
+            steps[2].Gap == 50 && steps[3].Kind == 7, "point return settles before clicking and waits for key up");
         L.Language = "en";
         WorkerEvent stopped = KeyboardWorker.Decode(new WorkerNativeEvent { Kind = 3, Reason = 11, Cue = 3, Ticket = 23 });
         Check(stopped.Reason == WorkerReason.F12 && stopped.Cue == FeedbackCue.Emergency && stopped.StartVersion == 23 &&
@@ -414,6 +541,17 @@ internal static class UiTests
     }
     private static void Run(string[] args)
     {
+        var timing = new BattleSettings { Automatic = false, KeyHoldMs = 8, KeyToClickMs = 9, ClickHoldMs = 11, CycleMs = 13, PinMs = 17 };
+        using (var custom = new MacroEditor(new Macro { Key = "X" }, _ => { }, () => { }, timing))
+        {
+            var grid = Field<DataGridView>(custom, "before");
+            Call(custom, "Add", grid, L.T("按键点按"));
+            Call(custom, "Add", grid, L.T("点击坐标"));
+            Call(custom, "Add", grid, L.T("移动坐标"));
+            int Value(int row, string field) => Convert.ToInt32(grid.Rows[row].Cells[field].Value);
+            Check(Value(0, "duration") == 8 && Value(0, "gap") == 9 && Value(1, "duration") == 11 &&
+                Value(1, "gap") == 13 && Value(2, "gap") == 17, "new actions take type-specific timing from the profile");
+        }
         Macro source = new Macro { Key = "X", X = 800, Y = 600 };
         source.BeforeActions.Add(new MacroAction { Key = "1" });
         Action<int, int> point = null;
@@ -427,13 +565,13 @@ internal static class UiTests
             Check(Field<Label>(dialog, "durationCaption").Text == L.T("短按点击时长 ms"), "hold mode names the duration for deferred short taps");
             Field<NumericUpDown>(dialog, "mainDuration").Value = 25;
             before.Rows[0].Cells["duration"].Value = 12; before.Rows[0].Cells["gap"].Value = 10;
-            Check(source.BeforeActions[0].DurationMs == 40 && source.BeforeActions[0].DelayAfterMs == 40, "unsaved dialog edits do not mutate profile data");
+            Check(source.BeforeActions[0].DurationMs == 7 && source.BeforeActions[0].DelayAfterMs == 7, "unsaved dialog edits do not mutate profile data");
             mode.SelectedIndex = 1;
             Check(Field<NumericUpDown>(dialog, "mainDuration").Enabled, "click mode enables main click duration");
             Check(Field<Label>(dialog, "durationCaption").Text == L.T("点击时长 ms"), "click mode names its ordinary click duration");
             Call(dialog, "Add", after, L.T("点击坐标"));
-            Check(Convert.ToInt32(after.Rows[0].Cells["duration"].Value) == 40 && Convert.ToInt32(after.Rows[0].Cells["gap"].Value) == 40,
-                "new actions start with 40 ms duration and gap");
+            Check(Convert.ToInt32(after.Rows[0].Cells["duration"].Value) == 7 && Convert.ToInt32(after.Rows[0].Cells["gap"].Value) == 7,
+                "new clicks start with BAMT stage defaults");
             Check(String.IsNullOrEmpty(Convert.ToString(after.Rows[0].Cells["key"].Value)) && after.Rows[0].Cells["key"].ReadOnly,
                 "new coordinate click does not display a keyboard binding");
             after.Rows[0].Cells["kind"].Value = L.T("按键点按");
@@ -547,9 +685,9 @@ internal static class UiTests
             Check(read.Macros.Count == 3 && read.Macros[0].BeforeActions[0].Key == "1" && read.Macros[1].AfterActions[0].X == 1200, "new main layout preserves per-row customization through profile load and readback");
             grid.Rows[3].Cells["key"].Value = "Q";
             read = (Profile)typeof(MainForm).GetMethod("GetProfile", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(main, null);
-            Check(read.Macros[3].MainDurationMs == 40 && read.Macros[3].AfterMainDelayMs == 40 &&
+            Check(read.Macros[3].MainDurationMs == 7 && read.Macros[3].AfterMainDelayMs == 7 &&
                 read.Macros[0].AfterMainDelayMs == 15 && read.Macros[0].BeforeActions[0].DelayAfterMs == 10,
-                "new bindings use a 40 ms gap and loaded actions retain their configured gap");
+                "new bindings use a 7 ms gap and loaded actions retain their configured gap");
             Call(main, "LoadProfile", p, null);
             main.PreviewTheme(true);
             Check(!Field<Button>(main, "start").IsDisposed && !Field<bool>(main, "dirty"), "theme changes do not alter configuration or dirty state");

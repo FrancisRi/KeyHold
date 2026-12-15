@@ -13,7 +13,7 @@
     <ApplicationIcon Condition="'$(DesktopSuite)' == 'true'">..\assets\KeyHold.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="..\src\Core.cs;..\src\Feedback.cs;..\src\Localization.cs;$(Suite).cs" />
+    <Compile Include="..\src\Core.cs;..\src\Battle.cs;..\src\Feedback.cs;..\src\Localization.cs;$(Suite).cs" />
   </ItemGroup>
   <ItemGroup Condition="'$(Suite)' == 'CoreTests'">
     <Compile Include="LegacyEngine.cs;SequenceTests.cs;FeedbackTests.cs" />
@@ -23,7 +23,9 @@
   </ItemGroup>
   <ItemGroup Condition="'$(DesktopSuite)' == 'true'">
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WindowsForms" />
-    <Compile Include="..\src\FluentUi.cs;..\src\MacroEditor.cs;..\src\Native.cs;..\src\KeyboardWorker.cs;LegacyMainForm.cs" />
+    <None Include="..\examples\battle.json" Link="battle.json" CopyToOutputDirectory="PreserveNewest" />
+    <Compile Include="..\src\FluentUi.cs;..\src\MacroEditor.cs;..\src\Native.cs;..\src\KeyboardWorker.cs;..\src\PresetKeys.cs;LegacyMainForm.cs" />
+    <EmbeddedResource Include="..\examples\baauto-keys.json" LogicalName="KeyHold.PresetKeys" />
     <EmbeddedResource Include="..\assets\KeyHold.ico" LogicalName="KeyHold.AppIcon" />
     <None Include="..\.build\rust-target\x86_64-pc-windows-gnu\release\keyhold_worker.dll"
           Link="keyhold_worker.dll" CopyToOutputDirectory="PreserveNewest" />

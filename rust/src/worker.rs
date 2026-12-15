@@ -10,6 +10,8 @@ pub(crate) const STOPPED: i32 = 3;
 pub(crate) const ERROR: i32 = 4;
 pub(crate) const POINT: i32 = 5;
 pub(crate) const KEY: i32 = 6;
+pub(crate) const PRESET_KEY: i32 = 7;
+const CAPTURE_TIMEOUT: Duration = Duration::from_secs(15);
 const MAINTENANCE: Duration = Duration::from_millis(25);
 const IDLE_FOCUS_WATCHDOG: Duration = Duration::from_millis(250);
 
@@ -21,6 +23,9 @@ pub(crate) enum Reason {
     F8 = 10,
     F12 = 11,
     Point = 12,
+    RecordReady = 13,
+    PresetStop = 14,
+    CaptureCancelled = 15,
     Empty = 20,
     NeedsRelease = 21,
     PhysicalKey = 22,
@@ -95,6 +100,8 @@ pub(crate) enum Command {
     Start(Profile, isize, i32),
     Stop(i32, bool),
     CaptureKey,
+    CapturePreset,
+    Shortcuts(Key, Key),
 }
 
 #[derive(Default)]
@@ -151,7 +158,6 @@ impl Shared {
 pub(crate) trait Platform: Output {
     fn foreground(&self) -> isize;
     fn own_window(&self, window: isize) -> bool;
-    fn cursor(&self) -> Result<Point>;
     fn validate_point(&self, point: Point) -> Result<()>;
 }
 
@@ -165,6 +171,12 @@ pub(crate) struct Worker<P> {
     target: isize,
     pause_on_focus_loss: bool,
     capture_key: bool,
+    capture_preset: bool,
+    record_target: Option<isize>,
+    capture_deadline: Option<Duration>,
+    record_swallowed: bool,
+    stop_chord: Key,
+    record_chord: Key,
     reported_running: bool,
     foreground_notifications: bool,
     last_maintenance: Option<Duration>,
@@ -195,6 +207,12 @@ impl<P: Platform> Worker<P> {
             target: 0,
             pause_on_focus_loss: true,
             capture_key: false,
+            capture_preset: false,
+            record_target: None,
+            capture_deadline: None,
+            record_swallowed: false,
+            stop_chord: 0x178,
+            record_chord: 0x179,
             reported_running: false,
             foreground_notifications,
             last_maintenance: None,
@@ -223,7 +241,15 @@ impl<P: Platform> Worker<P> {
         self.shared.push(event);
     }
 
+    fn cancel_capture(&mut self) {
+        self.record_target = None;
+        self.capture_deadline = None;
+        self.capture_preset = false;
+        self.capture_key = false;
+    }
+
     fn stop(&mut self, reason: i32, emergency: bool) -> Result<()> {
+        self.cancel_capture();
         self.engine.stop(&mut self.platform)?;
         self.report(
             Event {
@@ -239,7 +265,7 @@ impl<P: Platform> Worker<P> {
 
     fn fail(&mut self, error: Error) {
         self.shared.invalidate();
-        self.capture_key = false;
+        self.cancel_capture();
         let _ = self.engine.stop(&mut self.platform);
         let mut event = Event::error(error);
         event.ticket = self.shared.ticket();
@@ -248,7 +274,7 @@ impl<P: Platform> Worker<P> {
 
     pub fn thread_failed(&mut self, os_error: u32) {
         self.shared.invalidate();
-        self.capture_key = false;
+        self.cancel_capture();
         let _ = self.engine.stop(&mut self.platform);
         self.report(
             Event {
@@ -266,7 +292,7 @@ impl<P: Platform> Worker<P> {
         if self.shared.ticket() != ticket {
             return Ok(());
         }
-        self.capture_key = false;
+        self.cancel_capture();
         self.engine.stop(&mut self.platform)?;
         if target == 0 || self.platform.own_window(target) || self.platform.foreground() != target {
             return Err(Error::Foreground);
@@ -274,10 +300,16 @@ impl<P: Platform> Worker<P> {
         for actions in profile.bindings.values() {
             for action in actions {
                 match action.kind {
-                    Kind::Hold(p) | Kind::Click(p) | Kind::Move(p) => {
-                        self.platform.validate_point(p)?
+                    Kind::Position(p)
+                    | Kind::Visit(p)
+                    | Kind::Hold(p)
+                    | Kind::Click(p)
+                    | Kind::Move(p) => self.platform.validate_point(p)?,
+                    Kind::HandKey(hand) => {
+                        self.platform.validate_point((hand.left, hand.top))?;
+                        self.platform.validate_point((hand.right, hand.bottom))?;
                     }
-                    Kind::Tap(_) => {}
+                    _ => {}
                 }
             }
         }
@@ -309,10 +341,16 @@ impl<P: Platform> Worker<P> {
     pub fn command(&mut self, command: Command) {
         let result = match command {
             Command::Start(profile, target, ticket) => self.start(profile, target, ticket),
-            Command::Stop(reason, confirm) => {
-                self.capture_key = false;
-                self.stop(reason, confirm)
+            Command::Stop(reason, confirm) => self.stop(reason, confirm),
+            Command::Shortcuts(stop, record) => {
+                self.stop_chord = stop;
+                self.record_chord = record;
+                Ok(())
             }
+            Command::CapturePreset => self.stop(Reason::KeyCapture as i32, false).map(|()| {
+                self.capture_preset = true;
+                self.capture_deadline = Some(self.platform.now() + CAPTURE_TIMEOUT);
+            }),
             Command::CaptureKey => self
                 .stop(Reason::KeyCapture as i32, false)
                 .map(|()| self.capture_key = true),
@@ -362,8 +400,20 @@ impl<P: Platform> Worker<P> {
         )
     }
 
+    fn expire_capture(&mut self) {
+        if self
+            .capture_deadline
+            .is_some_and(|at| self.platform.now() >= at)
+        {
+            if let Err(err) = self.stop(Reason::CaptureCancelled as i32, false) {
+                self.fail(err);
+            }
+        }
+    }
+
     // Return the next deadline after processing any work that is already due.
     pub fn service(&mut self) -> Option<Duration> {
+        self.expire_capture();
         let now = self.platform.now();
         let was_enabled = self.engine.enabled;
         let maintenance = self.maintenance_deadline().is_some_and(|at| now >= at);
@@ -388,17 +438,54 @@ impl<P: Platform> Worker<P> {
         if maintenance.is_none() {
             self.last_maintenance = None;
         }
-        self.engine.deadline().into_iter().chain(maintenance).min()
+        self.engine
+            .deadline()
+            .into_iter()
+            .chain(maintenance)
+            .chain(self.capture_deadline)
+            .min()
     }
 
     pub fn action_deadline(&self) -> Option<Duration> {
         self.engine.deadline()
     }
 
+    pub fn mouse_button(&mut self, key: Key, down: bool, point: Point) -> bool {
+        if key != 1 {
+            return self.key(key, down);
+        }
+        if !down {
+            return std::mem::take(&mut self.record_swallowed);
+        }
+        self.expire_capture();
+        let Some(target) = self.record_target.take() else {
+            return false;
+        };
+        self.record_swallowed = true;
+        let current = self.platform.foreground();
+        if current == 0 || self.platform.own_window(current) || (target != 0 && current != target) {
+            if let Err(err) = self.stop(Reason::CaptureCancelled as i32, false) {
+                self.fail(err);
+            }
+            return true;
+        }
+        self.shared.push(Event {
+            kind: POINT,
+            x: point.0,
+            y: point.1,
+            ..Event::default()
+        });
+        if let Err(err) = self.stop(Reason::Point as i32, false) {
+            self.fail(err);
+        }
+        true
+    }
+
     pub fn key(&mut self, key: Key, down: bool) -> bool {
         if key >= 256 {
             return false;
         }
+        self.expire_capture();
         let first = down && !std::mem::replace(&mut self.control_down[key], true);
         let mut block = if down {
             self.control_swallowed[key]
@@ -407,6 +494,10 @@ impl<P: Platform> Worker<P> {
             std::mem::take(&mut self.control_swallowed[key])
         };
         let swallowed = self.engine.swallowed(key);
+        let mods = self.engine.modifiers();
+        let stop = crate::engine::matches_chord(self.stop_chord, key, mods);
+        let record =
+            self.record_chord != 0 && crate::engine::matches_chord(self.record_chord, key, mods);
         let result = if matches!(key, 0x75 | 0x77 | 0x7b) {
             if down {
                 block = true;
@@ -416,6 +507,42 @@ impl<P: Platform> Worker<P> {
                 self.control(key)
             } else {
                 Ok(())
+            }
+        } else if first
+            && !stop
+            && self.capture_preset
+            && !matches!(key, 16..=18 | 91 | 92 | 160..=165)
+        {
+            self.cancel_capture();
+            self.control_swallowed[key] = true;
+            self.engine.mark_down(key);
+            self.shared.push(Event {
+                kind: PRESET_KEY,
+                key: key as i32,
+                x: mods as i32,
+                ..Event::default()
+            });
+            block = true;
+            Ok(())
+        } else if first && (stop || record || (key == 27 && self.record_target.is_some())) {
+            self.control_swallowed[key] = true;
+            self.engine.mark_down(key);
+            self.shared.invalidate();
+            block = true;
+            if stop {
+                self.stop(Reason::PresetStop as i32, true)
+            } else if self.record_target.is_some() {
+                self.stop(Reason::CaptureCancelled as i32, false)
+            } else {
+                self.stop(Reason::RecordReady as i32, false).map(|()| {
+                    let foreground = self.platform.foreground();
+                    self.record_target = Some(if self.platform.own_window(foreground) {
+                        0
+                    } else {
+                        foreground
+                    });
+                    self.capture_deadline = Some(self.platform.now() + CAPTURE_TIMEOUT);
+                })
             }
         } else if self.capture_key && first && self.supported[key] {
             self.capture_key = false;
@@ -441,7 +568,7 @@ impl<P: Platform> Worker<P> {
     }
 
     fn control(&mut self, key: Key) -> Result<()> {
-        self.capture_key = false;
+        self.cancel_capture();
         match key {
             0x77 if !self.engine.enabled => {
                 let ticket = self.shared.invalidate();

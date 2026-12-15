@@ -1,5 +1,17 @@
 # 更新记录
 
+## 0.6.0 — 2026-12-15
+
+**升级前请注意**　23 项 BAauto 预设默认启用，包括鼠标右键连点和侧键操作。与预设冲突的自定义行会标红并跳过，原数据保留。要沿用旧键位，请在按 F8 前取消「启用战斗预设」并保存当前配置，或在「预设按键」里单独改键。
+
+- 新增最速出牌、技能连点、固定点位、点击后回位、卡帧暂停、暂停开牌与手牌定点，支持校准 3 格或 5 格手牌。
+- 在「启动前确认 · 时序」中按刷新率、游戏帧率和垂直同步设置最速出牌的四个阶段，也可直接填写各动作间隔。重复打开设置窗口时复用已有控件。
+- 支持组合键、鼠标按键、精确匹配修饰键及 BAauto v2 预设文件导入导出。Ctrl+F9 紧急停止，Ctrl+F10 录制点位。F6、F8、F12 继续保留。
+
+Windows 11 x64 用户请下载 `KeyHold-v0.6.0-win-x64.zip`，完整解压到新目录后运行 `KeyHold.exe`。程序默认暂停，沿用原配置目录。本版更新了 Rust 后台接口，请同时更新程序和 DLL。真实键鼠输入和独占全屏兼容性需在目标应用中验证。
+
+**English** · KeyHold v0.6.0 adds battle macros, three- and five-slot hand calibration, configurable timing and faster settings dialogs. All 23 BAauto presets are enabled by default, including right-click repeat and mouse side buttons. Conflicting custom rows are highlighted and skipped. To keep an older layout, clear **Enable battle presets** and save the profile before pressing F8. Ctrl+F9 stops macros and Ctrl+F10 records a point. Extract the complete Windows 11 x64 ZIP into a new folder and run `KeyHold.exe`. KeyHold starts paused.
+
 ## 0.5.0 — 2026-11-26
 
 - 主窗口迁移到 WinUI 3。配置、键位映射和运行控制分区排布，使用 WinUI 默认圆角按钮、Mica 背景和带系统窗口按钮的标题栏。

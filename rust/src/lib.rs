@@ -7,7 +7,7 @@ mod worker;
 
 #[cfg(windows)]
 mod abi {
-    use super::engine::{Action, Kind};
+    use super::engine::{Action, Hand, Kind};
     use super::windows::Runtime;
     use super::worker::{Command, Event, Profile};
     use std::collections::HashMap;
@@ -21,6 +21,7 @@ mod abi {
     }
 
     #[repr(C)]
+    #[derive(Clone, Copy)]
     pub struct Step {
         kind: i32,
         key: i32,
@@ -47,11 +48,17 @@ mod abi {
         (1..256).contains(&value).then_some(value as usize)
     }
 
+    fn chord(value: i32) -> Option<usize> {
+        ((1..=0x1fff).contains(&value) && !matches!(value & 255, 0 | 1 | 0x75 | 0x77 | 0x7b))
+            .then_some(value as usize)
+    }
+
     fn profile(
         bindings: &[Binding],
         steps: &[Step],
         suppress: bool,
         pause_on_focus_loss: bool,
+        hand: Hand,
     ) -> Option<Profile> {
         let mut result = HashMap::with_capacity(bindings.len());
         for binding in bindings {
@@ -68,6 +75,15 @@ mod abi {
                     2 => Kind::Click(p),
                     3 => Kind::Move(p),
                     4 => Kind::Hold(p),
+                    5 => Kind::Here,
+                    6 => Kind::Visit(p),
+                    7 => Kind::Return,
+                    8 => Kind::Loop,
+                    9 if hand.valid() => Kind::HandKey(hand),
+                    10 => Kind::Pulse(key(step.key)?),
+                    11 => Kind::PulseClick,
+                    12 => Kind::ReturnOnUp,
+                    13 => Kind::Position(p),
                     _ => return None,
                 };
                 if !(1..=60_000).contains(&step.duration) || !(0..=60_000).contains(&step.gap) {
@@ -79,7 +95,36 @@ mod abi {
                     gap: step.gap as u64,
                 });
             }
-            if result.insert(key(binding.key)?, actions).is_some() {
+            // A loop must yield to the message pump even when all gaps are zero.
+            for (i, action) in actions.iter().enumerate() {
+                if action.kind == Kind::Loop
+                    && (i + 1 != count
+                        || !actions[..i].iter().any(|a| {
+                            a.gap > 0
+                                || matches!(
+                                    a.kind,
+                                    Kind::Tap(_) | Kind::Here | Kind::Click(_) | Kind::Visit(_)
+                                )
+                        }))
+                {
+                    return None;
+                }
+                if action.kind == Kind::ReturnOnUp
+                    && (i + 2 != count || actions[i + 1].kind != Kind::Return)
+                {
+                    return None;
+                }
+            }
+            let id = chord(binding.key)?;
+            if result.keys().any(|&other| {
+                (0..16).any(|m| {
+                    super::engine::matches_chord(id, id & 255, m)
+                        && super::engine::matches_chord(other, id & 255, m)
+                })
+            }) {
+                return None;
+            }
+            if result.insert(id, actions).is_some() {
                 return None;
             }
         }
@@ -92,7 +137,7 @@ mod abi {
 
     #[no_mangle]
     pub extern "C" fn kh_abi_version() -> u32 {
-        2
+        4
     }
 
     #[no_mangle]
@@ -150,6 +195,7 @@ mod abi {
         step_count: i32,
         suppress: i32,
         pause: i32,
+        hand: *const Hand,
     ) -> i32 {
         let Some(h) = handle.as_ref() else {
             return 0;
@@ -158,12 +204,15 @@ mod abi {
             return 1;
         }
         let (Some(bindings), Some(steps)) = (
-            input(bindings, binding_count, 15),
-            input(steps, step_count, 315),
+            input(bindings, binding_count, 36),
+            input(steps, step_count, 36 * 21),
         ) else {
             return -1;
         };
-        let Some(profile) = profile(bindings, steps, suppress != 0, pause != 0) else {
+        let Some(hand) = hand.as_ref() else {
+            return -1;
+        };
+        let Some(profile) = profile(bindings, steps, suppress != 0, pause != 0, *hand) else {
             return -1;
         };
         i32::from(h.post(Command::Start(profile, target, ticket)))
@@ -175,6 +224,29 @@ mod abi {
             h.shared.invalidate();
             h.post(Command::Stop(reason, confirm != 0));
         }
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn kh_set_shortcuts(
+        handle: *const Runtime,
+        stop: i32,
+        record: i32,
+    ) -> i32 {
+        let Some(h) = handle.as_ref() else { return 0 };
+        if chord(stop).is_none()
+            || stop & 255 < 8
+            || (record != 0 && (chord(record).is_none() || record & 255 < 8))
+        {
+            return 0;
+        }
+        i32::from(h.post(Command::Shortcuts(stop as usize, record as usize)))
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn kh_capture_preset(handle: *const Runtime) -> i32 {
+        let Some(h) = handle.as_ref() else { return 0 };
+        h.shared.invalidate();
+        i32::from(h.post(Command::CapturePreset))
     }
 
     #[no_mangle]
@@ -210,6 +282,7 @@ mod abi {
     #[test]
     fn bridge_layout_and_snapshot_bounds() {
         use std::mem::size_of;
+        assert_eq!(size_of::<Hand>(), 40);
         assert_eq!(
             (size_of::<Event>(), size_of::<Binding>(), size_of::<Step>()),
             (40, 12, 24)
@@ -227,12 +300,47 @@ mod abi {
             first: 0,
             count: 1,
         }];
-        assert!(profile(&valid, &steps, true, true).is_some());
+        assert!(profile(&valid, &steps, true, true, Hand::default()).is_some());
+        let mut packed = [
+            Binding {
+                key: 0x1145,
+                ..valid[0]
+            },
+            Binding {
+                key: 0x245,
+                ..valid[0]
+            },
+        ];
+        assert!(profile(&packed, &steps, true, true, Hand::default()).is_some());
+        packed[0].key = 0x145;
+        assert!(profile(&packed, &steps, true, true, Hand::default()).is_none());
+        packed[0].key = 0x175;
+        assert!(profile(&packed, &steps, true, true, Hand::default()).is_none());
+        let looping = [Binding {
+            key: 69,
+            first: 0,
+            count: 2,
+        }];
+        let mut cycle = [
+            Step {
+                kind: 11,
+                ..steps[0]
+            },
+            Step {
+                kind: 8,
+                ..steps[0]
+            },
+        ];
+        assert!(profile(&looping, &cycle, true, true, Hand::default()).is_none());
+        cycle[0].gap = 1;
+        assert!(profile(&looping, &cycle, true, true, Hand::default()).is_some());
+        cycle[0].kind = 9;
+        assert!(profile(&looping, &cycle, true, true, Hand::default()).is_none());
         let invalid = [Binding {
             key: 69,
             first: 1,
             count: 1,
         }];
-        assert!(profile(&invalid, &steps, true, true).is_none());
+        assert!(profile(&invalid, &steps, true, true, Hand::default()).is_none());
     }
 }

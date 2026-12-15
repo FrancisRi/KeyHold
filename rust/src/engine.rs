@@ -2,6 +2,18 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 pub(crate) type Key = usize;
+// Binding IDs keep the physical VK in the low byte. Bits 8..11 are
+// Ctrl/Shift/Alt/Win and bit 12 requires an exact match.
+pub(crate) fn matches_chord(id: Key, vk: Key, modifiers: usize) -> bool {
+    let required = (id >> 8) & 15;
+    id & 255 == vk
+        && if id & 4096 != 0 {
+            modifiers == required
+        } else {
+            modifiers & required == required
+        }
+}
+
 pub(crate) type Point = (i32, i32);
 pub(crate) type Result<T> = std::result::Result<T, Error>;
 
@@ -21,11 +33,46 @@ pub(crate) enum Error {
 pub(crate) trait Output {
     fn now(&self) -> Duration;
     fn is_down(&self, key: Key) -> bool;
+    fn cursor(&self) -> Result<Point>;
+    fn press_here(&mut self) -> Result<()>;
+    fn pulse_key(&mut self, key: Key) -> Result<()>;
+    fn pulse_click(&mut self) -> Result<()>;
     fn press_at(&mut self, point: Point) -> Result<()>;
     fn move_to(&mut self, point: Point) -> Result<()>;
     fn release_mouse(&mut self) -> Result<()>;
     fn press_key(&mut self, key: Key) -> Result<()>;
     fn release_key(&mut self, key: Key) -> Result<()>;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Hand {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+    pub count: i32,
+    pub keys: [i32; 5],
+}
+
+impl Hand {
+    pub fn valid(self) -> bool {
+        matches!(self.count, 3 | 5)
+            && self.bottom > self.top
+            && i64::from(self.right) - i64::from(self.left) >= i64::from(self.count)
+            && self.keys[..self.count as usize]
+                .iter()
+                .all(|k| (1..256).contains(k))
+    }
+
+    fn slot(self, (x, y): Point) -> Option<Key> {
+        if !(self.left..=self.right).contains(&x) || !(self.top..=self.bottom).contains(&y) {
+            return None;
+        }
+        let width = i64::from(self.right) - i64::from(self.left);
+        let column = (i64::from(x) - i64::from(self.left)) * i64::from(self.count) / width;
+        Some(self.keys[column.min(i64::from(self.count - 1)) as usize] as Key)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -34,6 +81,15 @@ pub(crate) enum Kind {
     Click(Point),
     Move(Point),
     Hold(Point),
+    Here,
+    Visit(Point),
+    Position(Point),
+    Return,
+    Loop,
+    HandKey(Hand),
+    Pulse(Key),
+    PulseClick,
+    ReturnOnUp,
 }
 
 #[derive(Clone, Copy)]
@@ -67,6 +123,9 @@ pub(crate) struct Engine {
     held_key: Option<Key>,
     sequence: Option<Sequence>,
     trigger_released: bool,
+    // Only restore a displaced cursor if the user has not moved it since.
+    displaced: Option<(Point, Point)>,
+    return_on_up: Option<u64>,
 }
 
 impl Engine {
@@ -82,6 +141,8 @@ impl Engine {
             held_key: None,
             sequence: None,
             trigger_released: false,
+            displaced: None,
+            return_on_up: None,
         }
     }
 
@@ -112,12 +173,22 @@ impl Engine {
         self.enabled = false;
         self.active_key = None;
         self.sequence = None;
+        self.displaced = None;
+        self.return_on_up = None;
         // Retain physical down and interception bookkeeping until key-up.
         self.release_outputs(out, false)
     }
 
     pub fn needs_release(&self) -> bool {
         self.mouse != MouseHold::None || self.held_key.is_some()
+    }
+
+    pub fn modifiers(&self) -> usize {
+        let d = &self.down;
+        usize::from(d[162] || d[163])
+            | (usize::from(d[160] || d[161]) << 1)
+            | (usize::from(d[164] || d[165]) << 2)
+            | (usize::from(d[91] || d[92]) << 3)
     }
 
     pub fn mark_down(&mut self, key: Key) {
@@ -152,6 +223,29 @@ impl Engine {
             };
         // Both are attempted even if the first release fails.
         keyboard.and(mouse)
+    }
+
+    fn restore(&mut self, out: &mut impl Output) -> Result<()> {
+        if let Some((origin, target)) = self.displaced.take() {
+            if out.cursor()? == target {
+                out.move_to(origin)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn pulse(&mut self, out: &mut impl Output, vk: Key) -> Result<()> {
+        if self.down[vk] || out.is_down(vk) {
+            return Err(Error::PhysicalKey(vk));
+        }
+        self.held_key = Some(vk);
+        out.pulse_key(vk)?;
+        self.held_key = None;
+        Ok(())
+    }
+
+    fn looping(&self, key: Key) -> bool {
+        matches!(self.bindings[&key].last().map(|a| a.kind), Some(Kind::Loop))
     }
 
     pub fn advance(&mut self, out: &mut impl Output) -> Result<()> {
@@ -191,6 +285,63 @@ impl Engine {
                 break;
             };
             let finite = match action.kind {
+                Kind::Loop => {
+                    // Only plans with a positive wait per cycle pass ABI validation.
+                    self.sequence.as_mut().unwrap().index = 0;
+                    continue;
+                }
+                Kind::HandKey(hand) => {
+                    let Some(vk) = hand.slot(out.cursor()?) else {
+                        self.sequence.as_mut().unwrap().due = out.now() + Duration::from_millis(16);
+                        break;
+                    };
+                    self.pulse(out, vk)?;
+                    false
+                }
+                Kind::Pulse(vk) => {
+                    self.pulse(out, vk)?;
+                    false
+                }
+                Kind::Position(point) => {
+                    self.displaced = Some((out.cursor()?, point));
+                    out.move_to(point)?;
+                    false
+                }
+                Kind::Here | Kind::PulseClick | Kind::Visit(_) => {
+                    if self.mouse != MouseHold::None {
+                        self.release_mouse(out)?;
+                    }
+                    if let Kind::Visit(point) = action.kind {
+                        self.displaced = Some((out.cursor()?, point));
+                    }
+                    self.mouse = MouseHold::Click;
+                    match action.kind {
+                        Kind::Visit(point) => out.press_at(point)?,
+                        Kind::Here => out.press_here()?,
+                        _ => {
+                            out.pulse_click()?;
+                            self.mouse = MouseHold::None;
+                        }
+                    }
+                    self.mouse == MouseHold::Click
+                }
+                Kind::ReturnOnUp if !self.trigger_released => {
+                    self.return_on_up = Some(action.gap);
+                    self.sequence = None;
+                    break;
+                }
+                Kind::ReturnOnUp => {
+                    self.sequence = Some(Sequence {
+                        index: index + 1,
+                        due: out.now() + Duration::from_millis(action.gap),
+                        finishing_gap: None,
+                    });
+                    continue;
+                }
+                Kind::Return => {
+                    self.restore(out)?;
+                    false
+                }
                 Kind::Tap(vk) => {
                     if self.down[vk] || out.is_down(vk) {
                         return Err(Error::PhysicalKey(vk));
@@ -257,8 +408,22 @@ impl Engine {
         if !down {
             self.down[key] = false;
             let block = std::mem::take(&mut self.swallowed[key]);
-            if self.active_key == Some(key) {
+            if let Some(key) = self.active_key.filter(|id| id & 255 == key) {
                 self.trigger_released = true;
+                if self.looping(key) {
+                    self.sequence = None;
+                    self.active_key = None;
+                    self.release_outputs(out, false)?;
+                    self.restore(out)?;
+                    return Ok(block);
+                }
+                if let Some(gap) = self.return_on_up.take() {
+                    self.sequence = Some(Sequence {
+                        index: self.bindings[&key].len() - 1,
+                        due: out.now() + Duration::from_millis(gap),
+                        finishing_gap: None,
+                    });
+                }
                 if self.mouse == MouseHold::Persistent {
                     self.release_mouse(out)?;
                 }
@@ -271,14 +436,33 @@ impl Engine {
         if std::mem::replace(&mut self.down[key], true) {
             return Ok(self.swallowed[key]);
         }
-        if !self.enabled || !self.bindings.contains_key(&key) {
+        if !self.enabled {
             return Ok(false);
         }
+        let mods = self.modifiers();
+        let Some(&binding) = self
+            .bindings
+            .keys()
+            .find(|&&id| matches_chord(id, key, mods))
+        else {
+            return Ok(false);
+        };
         if self.suppress {
             self.swallowed[key] = true;
         }
+        let key = binding;
         self.sequence = None;
-        self.release_outputs(out, true)?;
+        self.return_on_up = None;
+        // Battle clicks are independent. In particular, never keep dragging while
+        // a hand-target binding waits for the pointer to enter a slot.
+        let independent = self.bindings[&key].iter().any(|step| {
+            matches!(
+                step.kind,
+                Kind::Here | Kind::Visit(_) | Kind::Position(_) | Kind::PulseClick
+            )
+        });
+        self.release_outputs(out, !independent)?;
+        self.restore(out)?;
         self.active_key = Some(key);
         self.trigger_released = false;
         self.sequence = Some(Sequence {

@@ -1,0 +1,32 @@
+{
+  "Version": 3,
+  "DisablePresets": true,
+  "Name": "战斗示例 · 请先确认时序和取点",
+  "SuppressKeys": true,
+  "PauseOnFocusLoss": true,
+  "Battle": {
+    "RefreshHz": 160,
+    "GameFps": 60,
+    "VSync": true,
+    "Automatic": true,
+    "Slots": 3,
+    "SlotKeys": ["1", "2", "3", "4", "5"]
+  },
+  "Macros": [
+    { "Key": "Q", "Technique": "FastPlay", "SkillKey": "1" },
+    { "Key": "W", "Technique": "FastPlay", "SkillKey": "2" },
+    { "Key": "E", "Technique": "FastPlay", "SkillKey": "3" },
+    { "Key": "Z", "Technique": "SkillRepeat", "SkillKey": "1" },
+    { "Key": "X", "Technique": "SkillRepeat", "SkillKey": "2" },
+    { "Key": "C", "Technique": "SkillRepeat", "SkillKey": "3" },
+    { "Key": "A", "Technique": "PausePlay", "SkillKey": "1" },
+    { "Key": "S", "Technique": "PausePlay", "SkillKey": "2" },
+    { "Key": "D", "Technique": "PausePlay", "SkillKey": "3" },
+    { "Key": "Down", "Technique": "FrameFast" },
+    { "Key": "Up", "Technique": "FrameSlow" },
+    { "Key": "Space", "Technique": "Pause" },
+    { "Key": "F", "Technique": "FixedHold", "Enabled": false, "Label": "F6 取点后启用" },
+    { "Key": "G", "Technique": "PointReturn", "Enabled": false, "Label": "F6 取点后启用" },
+    { "Key": "H", "Technique": "HandTarget", "Enabled": false, "Label": "校准手牌并用 F6 取目标后启用" }
+  ]
+}

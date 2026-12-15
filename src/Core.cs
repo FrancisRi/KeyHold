@@ -9,8 +9,8 @@ namespace KeyHoldMacro
 {
     public sealed class MacroAction
     {
-        public const int DefaultDurationMs = 40;
-        public const int DefaultGapMs = 40;
+        public const int DefaultDurationMs = BattleSettings.DefaultStageMs;
+        public const int DefaultGapMs = BattleSettings.DefaultStageMs;
         public string Kind { get; set; }
         public string Key { get; set; }
         public int X { get; set; }
@@ -37,6 +37,10 @@ namespace KeyHoldMacro
         public int X { get; set; }
         public int Y { get; set; }
         public string Label { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public Technique Technique { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string SkillKey { get; set; }
         public string MouseMode { get; set; }
         public int MainDurationMs { get; set; }
         public int AfterMainDelayMs { get; set; }
@@ -57,6 +61,10 @@ namespace KeyHoldMacro
         }
         public void ValidateActions()
         {
+            if (!Enum.IsDefined(Technique) || (SkillKey != null && !KeyCatalog.TryGet(SkillKey, out _)))
+                throw new ArgumentException(L.T("战斗动作或选牌键无效。"));
+            if (BattleSettings.UsesSkill(Technique) && (SkillKey ?? "1") == Key)
+                throw new ArgumentException(L.T("选牌键不能与本行触发键相同。"));
             if (MouseMode != "Hold" && MouseMode != "Click") throw new ArgumentException(L.T("原坐标动作模式无效。"));
             if (MainDurationMs < 1 || MainDurationMs > 60000 || AfterMainDelayMs < 0 || AfterMainDelayMs > 60000)
                 throw new ArgumentException(L.T("原坐标按住时长或后置间隔超出范围。"));
@@ -78,6 +86,10 @@ namespace KeyHoldMacro
         public string Name { get; set; }
         public bool SuppressKeys { get; set; }
         public bool PauseOnFocusLoss { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public BattleSettings Battle { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool DisablePresets { get; set; }
         public List<Macro> Macros { get; set; }
         public Profile()
         {
@@ -86,11 +98,12 @@ namespace KeyHoldMacro
         }
         public void Validate()
         {
-            if (Version != 1 && Version != 2) throw new ArgumentException(L.T("不支持此配置版本。"));
+            if (Version != 1 && Version != 2 && Version != 3) throw new ArgumentException(L.T("不支持此配置版本。"));
             if (String.IsNullOrWhiteSpace(Name) || Name.Length > 80)
                 throw new ArgumentException(L.T("配置名称须为 1～80 个字符。"));
             if (Macros == null || Macros.Count > 15)
                 throw new ArgumentException(L.T("每组配置最多 15 个宏。"));
+            Battle?.Validate();
             HashSet<int> keys = new HashSet<int>();
             foreach (Macro m in Macros)
             {
@@ -145,16 +158,19 @@ namespace KeyHoldMacro
             AllowTrailingCommas = true
         };
 
+        private static int Schema(Profile p) =>
+            p.DisablePresets || p.Battle != null || p.Macros.Exists(m => m.Technique != Technique.Custom || m.SkillKey != null) ? 3 : 2;
+
         public static string Serialize(Profile p)
         {
-            p.Validate(); p.Version = 2; return JsonSerializer.Serialize(p, JsonOptions);
+            p.Validate(); p.Version = Schema(p); return JsonSerializer.Serialize(p, JsonOptions);
         }
 
         internal static Profile Deserialize(string json)
         {
             Profile p = String.IsNullOrWhiteSpace(json) ? null : JsonSerializer.Deserialize<Profile>(json, JsonOptions);
             if (p == null) throw new ArgumentException(L.T("配置文件为空。"));
-            p.Validate(); p.Version = 2; return p;
+            p.Validate(); p.Version = Schema(p); return p;
         }
 
         public static Profile Read(string path)

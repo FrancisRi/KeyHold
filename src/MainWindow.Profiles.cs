@@ -18,6 +18,7 @@ public sealed partial class MainWindow
     private void MarkDirty()
     {
         if (loading) return;
+        RefreshPresets();
         dirty = true;
         // TextChanging runs synchronously during both edits and profile loads.
         // Update the title after the text control leaves its change callback.
@@ -39,12 +40,15 @@ public sealed partial class MainWindow
         var profile = new Profile
         {
             Name = ProfileName.Text.Trim(),
+            Battle = battle?.Copy(),
+            DisablePresets = UsePresets.IsChecked != true,
             SuppressKeys = SuppressKeys.IsChecked == true,
             PauseOnFocusLoss = PauseOnFocus.IsChecked == true
         };
+        var timing = BattleSettings.Resolve(battle);
         foreach (var row in rows)
         {
-            Macro macro = row.Read();
+            Macro macro = row.Read(timing);
             if (macro != null) profile.Macros.Add(macro);
         }
         profile.Validate();
@@ -57,11 +61,16 @@ public sealed partial class MainWindow
         loading = true;
         try
         {
+            battle = profile.Battle?.Copy() ?? presets.DefaultTiming();
+            timingConfirmed = false;
+            RefreshBattleSummary();
             ProfileName.Text = profile.Name;
             SuppressKeys.IsChecked = profile.SuppressKeys;
             PauseOnFocus.IsChecked = profile.PauseOnFocusLoss;
+            UsePresets.IsChecked = !profile.DisablePresets;
             for (int i = 0; i < rows.Count; i++)
                 rows[i].Load(i < profile.Macros.Count ? profile.Macros[i] : null);
+            RefreshPresets();
             currentPath = path;
             loadedName = profile.Name;
             dirty = false;
@@ -104,6 +113,7 @@ public sealed partial class MainWindow
         if (!await DiscardOrSave()) return;
         LoadProfile(ProfileStore.Read(path), path);
         Status.Text = L.T("已读取配置：") + ProfileName.Text;
+        if (NeedsConfirmation()) await EditTiming();
     }
 
     private async Task<bool> SaveProfile()
@@ -167,6 +177,7 @@ public sealed partial class MainWindow
         LoadProfile(ProfileStore.Read(result.Path), null);
         MarkDirty();
         Status.Text = L.T("已导入；点击保存配置后可反复读取。");
+        if (NeedsConfirmation()) await EditTiming();
     }
 
     private async Task Export()

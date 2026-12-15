@@ -34,9 +34,54 @@ internal static class CoreTests
     }
     public static int Main()
     {
-        try { Run(); return 0; }
+        try { BattleChecks(); Run(); return 0; }
         catch (Exception ex) { Console.WriteLine(ex.Message); return 1; }
     }
+    private static void BattleChecks()
+    {
+        var p = MakeProfile(true);
+        var b = p.Battle = new BattleSettings();
+        Check(b.RefreshHz == 160 && b.GameFps == 60 && b.VSync && b.Automatic && b.RecommendedMs == 7 &&
+            b.KeyHoldMs == 7 && b.KeyToClickMs == 7 && b.ClickHoldMs == 7 && b.CycleMs == 7, "BAMT startup defaults");
+        Check(b.RepeatClickMs == 0 && b.RepeatCycleMs == 16 && b.MouseCycleMs == 16 &&
+            b.OpenKeyMs == 10 && b.OpenClickMs == 0 && b.OpenEscMs == 0 &&
+            b.TargetDownMs == 0 && b.TargetHoldMs == 16 && b.TargetReturnMs == 16 && b.TargetCycleMs == 16,
+            "BAauto defaults for loops, opening and hand targets");
+        var shared = ProfileStore.Deserialize("""{"Version":3,"Battle":{"RepeatCycleMs":23}}""").Battle;
+        Check(shared.RepeatCycleMs == 23 && shared.MouseCycleMs == 23, "old shared repeat interval loads for both actions");
+        shared.MouseCycleMs = 8;
+        Check(ProfileStore.Deserialize(ProfileStore.Serialize(new Profile { Battle = shared })).Battle.MouseCycleMs == 8 &&
+            shared.RepeatCycleMs == 23, "mouse-only interval round trips independently");
+        b.VSync = false;
+        b.RefreshHz = 144;
+        Check(b.RecommendedMs == 20, "unsynced ignores refresh rate");
+        b.VSync = true; b.ApplyRecommendation();
+        Check(b.RecommendedMs == 7 && b.KeyHoldMs == 7 && b.KeyToClickMs == 7 &&
+            b.ClickHoldMs == 7 && b.CycleMs == 7, "synced rounds up to one refresh");
+        b.Automatic = false; b.CycleMs = 10;
+        b.Left = -900; b.Top = 800; b.Right = -500; b.Bottom = 1000; b.Slots = 5; b.Reverse = true;
+        p.Macros[0].Technique = Technique.FastPlay; p.Macros[0].SkillKey = "5";
+        p.Macros[1].Technique = Technique.HandTarget;
+        string json = ProfileStore.Serialize(p);
+        var copy = ProfileStore.Deserialize(json);
+        Check(copy.Version == 3 && copy.Battle.Reverse && copy.Battle.Left == -900 &&
+            copy.Battle.CycleMs == 10 && copy.Macros[0].SkillKey == "5" && ProfileStore.Serialize(copy) == json,
+            "v3 presets, manual timing and negative coordinates round trip");
+        Throws(() => new BattleSettings().CheckBinding(p.Macros[1]), "missing calibration blocks hand output");
+        Throws(() => new BattleSettings { RepeatCycleMs = 0 }.Validate(), "repeat cannot spin");
+        Throws(() => new BattleSettings { MouseCycleMs = 0 }.Validate(), "mouse-only loop cannot spin");
+        new BattleSettings { RepeatClickMs = 12, RepeatCycleMs = 0 }.Validate();
+        Throws(() => new BattleSettings { SlotKeys = null }.Validate(), "missing hand keys rejected");
+        Throws(() => new BattleSettings { Left = 10, Right = 2, Bottom = 10 }.Validate(), "inverted box rejected");
+        Throws(() => new BattleSettings { GameFps = 0 }.Validate(), "zero frame rate rejected");
+        Throws(() => new BattleSettings { TargetHoldMs = 60001 }.Validate(), "hold upper bound");
+        b.SlotKeys[0] = "F8";
+        Throws(p.Validate, "reserved hand keys rejected");
+        Check(copy.Battle.SlotKeys[0] == "1", "loaded slot keys are independent");
+        p.Macros[0].SkillKey = "A";
+        Throws(p.Macros[0].ValidateActions, "reject the trigger as its own card key");
+    }
+
     private static void TestLanguages()
     {
         Check(L.ResolveLanguage("zh-TW", null) == "zh-CN", "Chinese OS cultures default to Chinese");
@@ -138,7 +183,7 @@ internal static class CoreTests
         for (int i = 0; i < 15; i++) max.Macros.Add(new Macro { Key = ((char)('A' + i)).ToString() });
         max.Validate(); Check(max.Macros.Count == 15, "15 macros accepted");
         max.Macros.Add(new Macro { Key = "P" }); Throws(delegate { max.Validate(); }, "16 macros rejected");
-        Profile badVersion = MakeProfile(true); badVersion.Version = 3; Throws(delegate { badVersion.Validate(); }, "unsupported schema rejected");
+        Profile badVersion = MakeProfile(true); badVersion.Version = 4; Throws(delegate { badVersion.Validate(); }, "unsupported schema rejected");
         Profile badName = MakeProfile(true); badName.Name = " "; Throws(delegate { badName.Validate(); }, "empty name rejected");
 
         e.Configure(MakeProfile(true)); e.Start(); m.FailPress = true;

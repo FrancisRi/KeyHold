@@ -30,6 +30,9 @@ for ($row = 1; $row -le 15; $row++) {
     }
 }
 
+foreach ($id in 'BattleTiming', 'CalibrateHand', 'PresetKeys', 'BattleSummary') {
+    if (!$byId.ContainsKey($id)) { throw "Missing battle control: $id" }
+}
 $modulePaths = @($app.Modules | ForEach-Object FileName)
 $directory = Split-Path -Parent $executable
 foreach ($name in 'Microsoft.UI.Xaml.dll', 'keyhold_worker.dll') {

@@ -8,6 +8,10 @@ KeyHold uses a WinUI 3 main window and a Rust worker for the macro engine, keybo
 
 ## Features
 
+- All 23 [BAauto preset keys](examples/baauto-keys.json) are enabled by default. Record shortcuts and mouse buttons, match modifiers exactly, or import and export BAauto v2 keys and timing. Presets take priority over conflicting custom rows. Clear **Enable battle presets** to keep an older layout. Emergency stop (Ctrl+F9) and point recording (Ctrl+F10) are configured separately.
+
+- Battle macros include fast play, skill repeat, pinned points, click and return, frame pause, play from pause and hand targeting. Import the [example profile](examples/battle.json), review timing and use F6 to capture the hand’s top left and bottom right corners. Capture the release target separately. Fast play uses four stages based on refresh rate with VSync or game FPS plus a 20% frame-time margin without it. Battle settings use profile version 3.
+
 - Named profiles with up to 15 single-key macros and JSON import/export.
 - A newer macro key takes over a continuous mouse hold by moving the cursor. Releasing the older key does not interrupt it.
 - Up to 10 before-actions and 10 after-actions per key: key taps, coordinate clicks and moves, with independent durations and gaps.
@@ -23,11 +27,11 @@ KeyHold uses a WinUI 3 main window and a Rust worker for the macro engine, keybo
 
 ## Download and use
 
-Download [KeyHold v0.5.0 portable ZIP for Windows x64](https://github.com/FrancisRi/KeyHold/releases/download/v0.5.0/KeyHold-v0.5.0-win-x64.zip). Release notes and SHA-256 checksums are available in [Releases](https://github.com/FrancisRi/KeyHold/releases).
+Download [KeyHold v0.6.0 portable ZIP for Windows x64](https://github.com/FrancisRi/KeyHold/releases/download/v0.6.0/KeyHold-v0.6.0-win-x64.zip). Release notes and SHA-256 checksums are available in [Releases](https://github.com/FrancisRi/KeyHold/releases).
 
 Requires Windows 11 x64. Extract the complete ZIP and run `KeyHold.exe` from that folder. The package includes .NET 8, the Windows App SDK and the Rust worker.
 
-1. Enter a profile name and choose a macro key.
+1. Review **Preset keys**. For custom macros, enter a profile name and choose an unused key.
 2. Select its row, position the cursor in the target application and press **F6** to capture the point.
 3. Save the profile. Switch to the target application and press **F8** to start.
 4. Hold the macro key to hold the left mouse button at its coordinate. Release the key to release the button.
@@ -53,7 +57,7 @@ Customization runs **before-actions → main action → after-actions** on key-d
 
 A physical key release lets a finite sequence finish. If a before-action delayed the main Hold, releasing the trigger early turns that Hold into one timed click. An already-active persistent Hold still releases immediately on key-up. A newer macro press, pause, F6/F12, reconfiguration or focus-loss pause cancels the previous sequence immediately. Keyboard auto-repeat does not restart sequences.
 
-New action durations and gaps both default to **40 ms**. Durations are editable from 1 to 60,000 ms and gaps from 0 to 60,000 ms. Gaps start when the previous action finishes. At 30 logical frames per second, a frame lasts about 33.33 ms, so test short gaps in the target application. Macros without customization remain immediate.
+The startup preset uses 160 Hz, 60 FPS and VSync on. Each fast play stage starts at **7 ms**. Enter your actual settings before use. New key taps use the first two phases. New clicks use the last two. Moves use the pin interval, initially 16 ms. Existing explicit timings stay unchanged. Skill repeat and mouse repeat have separate intervals. Custom durations accept 1–60,000 ms and gaps accept 0–60,000 ms. Gaps start when the previous action finishes. Macros without customization remain immediate.
 
 Coordinates are physical desktop pixels. Capture them again after changing the display layout or the target application's position.
 
@@ -72,7 +76,7 @@ rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
 
 The build publishes the WinUI 3 app, .NET 8 runtime and Rust worker to `.build\winui`. The first build restores packages from NuGet. Start the new app with `Start.cmd` or run `KeyHold.exe` in that directory. Keep the entire output folder together for portable use. Invoke `tools/Build.ps1` directly for an unattended build, or pass `-Test` for the suite.
 
-The default suites run **24 Rust tests** and **911 C# checks** (292 reference engine and profile/feedback checks, 32 reference worker checks, 587 editor, legacy-window and bridge checks). The old C# engine and worker are test references only. Tests use fake input and audio; the DLL-loading check does not install a keyboard hook. UI checks need a Windows desktop. Existing version 1/2 JSON profiles remain compatible.
+The default suites run **31 Rust tests** and **943 C# checks** (309 reference engine and profile/feedback checks, 32 reference worker checks, 602 editor, legacy-window and bridge checks). The old C# engine and worker are test references only. Tests use fake input and audio; the DLL-loading check does not install a keyboard hook. UI checks need a Windows desktop. Existing version 1/2 JSON profiles remain compatible.
 
 Run `tests/WinUiStartup.ps1` while the new configuration window is open and paused to check the title bar, 15 mapping rows, live cursor coordinates, and local runtime modules.
 
