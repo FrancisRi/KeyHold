@@ -12,7 +12,7 @@ namespace KeyHoldMacro
     {
         None = 0, Requested = 1, PreparePoint = 2, CancelCountdown = 3, CloseEditor = 4,
         SessionChanged = 5, Suspend = 6, ActionPoint = 7, KeyCapture = 8, Focus = 9,
-        F8 = 10, F12 = 11, Point = 12, RecordReady = 13, PresetStop = 14, CaptureCancelled = 15, Empty = 20, NeedsRelease = 21, PhysicalKey = 22,
+        F8 = 10, F12 = 11, Point = 12, RecordReady = 13, PresetStop = 14, CaptureCancelled = 15, PointBinding = 16, Empty = 20, NeedsRelease = 21, PhysicalKey = 22,
         Mouse = 23, Keyboard = 24, DisplayChanged = 25, OutsideDisplay = 26,
         Foreground = 27, Cursor = 28, Thread = 29
     }
@@ -183,7 +183,7 @@ namespace KeyHoldMacro
         {
             try
             {
-                if (Api.kh_abi_version() != 4) throw ComponentError(null);
+                if (Api.kh_abi_version() != 5) throw ComponentError(null);
                 int[] keys = new int[KeyCatalog.Keys.Count]; KeyCatalog.Keys.Values.CopyTo(keys, 0);
                 uint error;
                 IntPtr value = Api.kh_create(keys, keys.Length, out error);
@@ -241,10 +241,17 @@ namespace KeyHoldMacro
                     throw new InvalidOperationException(L.T("后台监听线程已停止，请重新启动程序。"));
         }
 
-        public void CaptureKey()
+        internal void RecordPoint(int request)
         {
             lock (gate)
-                if (!handle.IsClosed && Api.kh_capture_key(handle) == 0)
+                if (handle.IsClosed || Api.kh_record_point(handle, request) == 0)
+                    throw new InvalidOperationException(L.T("后台监听线程已停止，请重新启动程序。"));
+        }
+
+        public void CaptureKey(bool bindPoint = false)
+        {
+            lock (gate)
+                if (handle.IsClosed || Api.kh_capture_key(handle, bindPoint ? 1 : 0) == 0)
                     throw new InvalidOperationException(L.T("后台监听线程已停止，请重新启动程序。"));
         }
 
@@ -269,6 +276,7 @@ namespace KeyHoldMacro
                 case 5: kind = "point"; break;
                 case 6: kind = "key"; break;
                 case 7: kind = "preset"; break;
+                case 8: kind = "recorded"; break;
                 default: throw ComponentError(null);
             }
             return new WorkerEvent { Kind = kind, Reason = (WorkerReason)e.Reason,
@@ -287,12 +295,13 @@ namespace KeyHoldMacro
                 case WorkerReason.SessionChanged: return L.T("会话发生变化，已暂停。");
                 case WorkerReason.Suspend: return L.T("系统休眠，已暂停。");
                 case WorkerReason.ActionPoint: return L.T("请切换到目标应用，按 F6 为个性化动作取点。");
+                case WorkerReason.PointBinding: return L.T("请在 15 秒内按一个触发键，Esc 或 F12 取消。");
                 case WorkerReason.KeyCapture: return L.T("请按要绑定的单键；F12 取消录入。");
                 case WorkerReason.Focus: return L.T("已暂停：前台窗口发生变化。回到目标应用后按 F8。");
                 case WorkerReason.F8: return L.T("已暂停（F8）。");
                 case WorkerReason.F12: return L.T("已紧急停止并释放鼠标（F12）。");
                 case WorkerReason.CaptureCancelled: return L.T("录入已取消或超时。");
-                case WorkerReason.RecordReady: return L.T("请单击目标位置取点，F12 取消。");
+                case WorkerReason.RecordReady: return L.T("录制中，15 秒内在目标窗口单击左键。Esc 或 F12 取消。");
                 case WorkerReason.PresetStop: return L.T("已通过预设按键紧急停止。");
                 case WorkerReason.Point: return L.T("已取点；宏保持暂停。按 F8 启用。");
                 case WorkerReason.Empty: return L.T("至少启用一个宏后才能开始。");
@@ -346,7 +355,9 @@ namespace KeyHoldMacro
             [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
             public static extern int kh_capture_preset(WorkerHandle handle);
             [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-            public static extern int kh_capture_key(WorkerHandle handle);
+            public static extern int kh_record_point(WorkerHandle handle, int request);
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+            public static extern int kh_capture_key(WorkerHandle handle, int bindPoint);
             [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
             public static extern void kh_set_notification_window(WorkerHandle handle, IntPtr window);
             [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]

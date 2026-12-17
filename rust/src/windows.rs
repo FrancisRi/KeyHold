@@ -102,6 +102,8 @@ extern "system" {
         flags: u32,
     ) -> u32;
     fn GetForegroundWindow() -> Handle;
+    fn WindowFromPoint(point: WinPoint) -> Handle;
+    fn GetAncestor(hwnd: Handle, flags: u32) -> Handle;
     fn GetWindowThreadProcessId(hwnd: Handle, pid: *mut u32) -> u32;
     fn GetCursorPos(point: *mut WinPoint) -> i32;
     fn GetAsyncKeyState(key: i32) -> i16;
@@ -282,6 +284,10 @@ impl Platform for Windows {
             GetWindowThreadProcessId(window, &mut pid);
             pid == GetCurrentProcessId()
         }
+    }
+    fn window_at(&self, (x, y): Point) -> isize {
+        const GA_ROOT: u32 = 2;
+        unsafe { GetAncestor(WindowFromPoint(WinPoint { x, y }), GA_ROOT) }
     }
     fn validate_point(&self, (x, y): Point) -> Result<()> {
         if unsafe { MonitorFromPoint(WinPoint { x, y }, 0) } != 0 {

@@ -61,7 +61,7 @@ namespace KeyHoldMacro
         }
         public void ValidateActions()
         {
-            if (!Enum.IsDefined(Technique) || (SkillKey != null && !KeyCatalog.TryGet(SkillKey, out _)))
+            if (!Enum.IsDefined(typeof(Technique), Technique) || (SkillKey != null && !KeyCatalog.TryGet(SkillKey, out _)))
                 throw new ArgumentException(L.T("战斗动作或选牌键无效。"));
             if (BattleSettings.UsesSkill(Technique) && (SkillKey ?? "1") == Key)
                 throw new ArgumentException(L.T("选牌键不能与本行触发键相同。"));

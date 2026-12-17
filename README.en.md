@@ -4,7 +4,7 @@
 
 A background keyboard and mouse macro tool for **Windows 11**. Map a single key to a screen coordinate: pressing it moves the cursor and holds the left mouse button; releasing it releases the button. Add before-actions and after-actions to customize each key.
 
-KeyHold uses a WinUI 3 main window and a Rust worker for the macro engine, keyboard hook, scheduling and simulated input. **KeyHold always starts paused** and runs without an in-game overlay.
+KeyHold uses WinForms on .NET Framework 4.8 and a Rust worker for the macro engine, keyboard hook, scheduling and simulated input. **KeyHold always starts paused** and runs without an in-game overlay.
 
 ## Features
 
@@ -21,15 +21,15 @@ KeyHold uses a WinUI 3 main window and a Rust worker for the macro engine, keybo
 - English and Simplified Chinese UI, including customization, tray menus, status messages and validation errors.
 - Distinct sound cues for enabled, paused, emergency-stop and error states, with a persistent mute option and safe audition.
 
-![English main window in v0.4.0](docs/screenshots/main-en-dark.png)
+![Lightweight main window with the battle example](docs/screenshots/desktop-en.png)
 
 ![English key customization](docs/screenshots/editor-en-dark.png)
 
 ## Download and use
 
-Download [KeyHold v0.6.0 portable ZIP for Windows x64](https://github.com/FrancisRi/KeyHold/releases/download/v0.6.0/KeyHold-v0.6.0-win-x64.zip). Release notes and SHA-256 checksums are available in [Releases](https://github.com/FrancisRi/KeyHold/releases).
+Download the [KeyHold v0.6.0 lightweight portable ZIP for Windows x64](https://github.com/FrancisRi/KeyHold/releases/download/v0.6.0/KeyHold-v0.6.0-win-x64.zip). Release notes and SHA-256 checksums are available in [Releases](https://github.com/FrancisRi/KeyHold/releases).
 
-Requires Windows 11 x64. Extract the complete ZIP and run `KeyHold.exe` from that folder. The package includes .NET 8, the Windows App SDK and the Rust worker.
+Requires Windows 11 x64. Extract the complete ZIP and run `KeyHold.exe` from that folder. The lightweight edition uses the system .NET Framework 4.8 or 4.8.1. Use a new directory so the old runtimes do not take up space.
 
 1. Review **Preset keys**. For custom macros, enter a profile name and choose an unused key.
 2. Select its row, position the cursor in the target application and press **F6** to capture the point.
@@ -39,11 +39,14 @@ Requires Windows 11 x64. Extract the complete ZIP and run `KeyHold.exe` from tha
 
 | Hotkey | Action |
 | --- | --- |
+| Ctrl+F10 | Pause and record a candidate. Click the target within 15 seconds, select the candidate and click **Apply to row**. Press a trigger key for an empty row. |
 | F6 | Pause and capture the cursor coordinates into the selected row/action |
 | F8 | Start / pause |
 | F12 | Emergency stop and release |
 
 These three keys are reserved. Minimize the window to keep KeyHold in the tray; double-click the tray icon to reopen settings and pause macros.
+
+**+ Record** also starts capture. Each recording intercepts one left click. Press Esc or F12 to cancel. Candidates stay in the current window until applied or removed. Closing the app or switching languages clears them. **Record to row** updates the selected coordinate row directly. Save the profile to keep applied points.
 
 Sound cues are enabled by default: two ascending notes confirm a successful start, two descending notes announce a pause, and distinct three-note cues identify emergency stops and errors. A failed or canceled start never announces success. F6 and ordinary settings operations stay silent when macros are already paused. The **Sound cues** switch remembers your choice across profiles and restarts. **Test sound** cycles through all four cues without enabling macros; this explicit preview also works when automatic sounds are muted. Volume follows KeyHold's application volume in Windows. Verify that the cues are audible through your chosen output device in the target fullscreen application.
 
@@ -74,11 +77,11 @@ rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
 .\Start.cmd
 ```
 
-The build publishes the WinUI 3 app, .NET 8 runtime and Rust worker to `.build\winui`. The first build restores packages from NuGet. Start the new app with `Start.cmd` or run `KeyHold.exe` in that directory. Keep the entire output folder together for portable use. Invoke `tools/Build.ps1` directly for an unattended build, or pass `-Test` for the suite.
+The build publishes the WinForms app, JSON dependencies and Rust worker to `.build\desktop`. The first build restores packages from NuGet. Start the new app with `Start.cmd` or run `KeyHold.exe` in that directory. Keep the entire output folder together for portable use. Invoke `tools/Build.ps1` directly for an unattended build, or pass `-Test` for the suite. Run `tools/Package.ps1` to build a portable ZIP with a SHA-256 checksum.
 
-The default suites run **31 Rust tests** and **943 C# checks** (309 reference engine and profile/feedback checks, 32 reference worker checks, 602 editor, legacy-window and bridge checks). The old C# engine and worker are test references only. Tests use fake input and audio; the DLL-loading check does not install a keyboard hook. UI checks need a Windows desktop. Existing version 1/2 JSON profiles remain compatible.
+The default suites run **41 Rust tests** and **1,321 C# checks** (309 reference engine and profile/feedback checks, 32 reference worker checks, 980 production UI and bridge checks). The old C# engine and worker are test references only. Tests use fake input and audio; the DLL-loading check does not install a keyboard hook. UI checks need a Windows desktop. Existing version 1/2 JSON profiles remain compatible.
 
-Run `tests/WinUiStartup.ps1` while the new configuration window is open and paused to check the title bar, 15 mapping rows, live cursor coordinates, and local runtime modules.
+Run `tests/DesktopStartup.ps1` while the new configuration window is open and paused to check the paused state, live cursor coordinates and runtime modules.
 
 Optional desktop checks are separate from `Test.cmd`: `ScrollInteractionTests.cs` moves the real cursor only inside its own preview; `StartupPaintTests.cs` displays preview windows and captures startup and restore/hover frames after key selection and a borderless fullscreen cover (not an exclusive display-mode switch). Both use previews without macro listeners.
 

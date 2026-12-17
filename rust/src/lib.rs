@@ -137,7 +137,7 @@ mod abi {
 
     #[no_mangle]
     pub extern "C" fn kh_abi_version() -> u32 {
-        4
+        5
     }
 
     #[no_mangle]
@@ -250,12 +250,23 @@ mod abi {
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn kh_capture_key(handle: *const Runtime) -> i32 {
+    pub unsafe extern "C" fn kh_record_point(handle: *const Runtime, request: i32) -> i32 {
+        let Some(h) = handle.as_ref() else { return 0 };
+        h.shared.invalidate();
+        i32::from(h.post(Command::RecordPoint(request)))
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn kh_capture_key(handle: *const Runtime, bind_point: i32) -> i32 {
         let Some(h) = handle.as_ref() else {
             return 0;
         };
         h.shared.invalidate();
-        i32::from(h.post(Command::CaptureKey))
+        i32::from(h.post(if bind_point != 0 {
+            Command::BindPoint
+        } else {
+            Command::CaptureKey
+        }))
     }
 
     #[no_mangle]

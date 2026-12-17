@@ -11,6 +11,7 @@ pub(crate) const ERROR: i32 = 4;
 pub(crate) const POINT: i32 = 5;
 pub(crate) const KEY: i32 = 6;
 pub(crate) const PRESET_KEY: i32 = 7;
+pub(crate) const RECORDED: i32 = 8;
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(15);
 const MAINTENANCE: Duration = Duration::from_millis(25);
 const IDLE_FOCUS_WATCHDOG: Duration = Duration::from_millis(250);
@@ -26,6 +27,7 @@ pub(crate) enum Reason {
     RecordReady = 13,
     PresetStop = 14,
     CaptureCancelled = 15,
+    PointBinding = 16,
     Empty = 20,
     NeedsRelease = 21,
     PhysicalKey = 22,
@@ -100,6 +102,8 @@ pub(crate) enum Command {
     Start(Profile, isize, i32),
     Stop(i32, bool),
     CaptureKey,
+    BindPoint,
+    RecordPoint(i32),
     CapturePreset,
     Shortcuts(Key, Key),
 }
@@ -158,7 +162,17 @@ impl Shared {
 pub(crate) trait Platform: Output {
     fn foreground(&self) -> isize;
     fn own_window(&self, window: isize) -> bool;
+    fn window_at(&self, point: Point) -> isize;
     fn validate_point(&self, point: Point) -> Result<()>;
+}
+
+#[derive(Clone, Copy)]
+enum Capture {
+    Key,
+    Preset,
+    BindPoint,
+    // Zero target allows a recording started from KeyHold's toolbar.
+    Point { target: isize, request: i32 },
 }
 
 pub(crate) struct Worker<P> {
@@ -170,9 +184,7 @@ pub(crate) struct Worker<P> {
     control_swallowed: [bool; 256],
     target: isize,
     pause_on_focus_loss: bool,
-    capture_key: bool,
-    capture_preset: bool,
-    record_target: Option<isize>,
+    capture: Option<Capture>,
     capture_deadline: Option<Duration>,
     record_swallowed: bool,
     stop_chord: Key,
@@ -206,9 +218,7 @@ impl<P: Platform> Worker<P> {
             control_swallowed: [false; 256],
             target: 0,
             pause_on_focus_loss: true,
-            capture_key: false,
-            capture_preset: false,
-            record_target: None,
+            capture: None,
             capture_deadline: None,
             record_swallowed: false,
             stop_chord: 0x178,
@@ -242,10 +252,22 @@ impl<P: Platform> Worker<P> {
     }
 
     fn cancel_capture(&mut self) {
-        self.record_target = None;
+        self.capture = None;
         self.capture_deadline = None;
-        self.capture_preset = false;
-        self.capture_key = false;
+    }
+
+    fn begin_capture(&mut self, capture: Capture) -> Result<()> {
+        let reason = match capture {
+            Capture::Point { .. } => Reason::RecordReady,
+            Capture::BindPoint => Reason::PointBinding,
+            _ => Reason::KeyCapture,
+        };
+        self.stop(reason as i32, false)?;
+        self.capture = Some(capture);
+        if !matches!(capture, Capture::Key) {
+            self.capture_deadline = Some(self.platform.now() + CAPTURE_TIMEOUT);
+        }
+        Ok(())
     }
 
     fn stop(&mut self, reason: i32, emergency: bool) -> Result<()> {
@@ -347,13 +369,12 @@ impl<P: Platform> Worker<P> {
                 self.record_chord = record;
                 Ok(())
             }
-            Command::CapturePreset => self.stop(Reason::KeyCapture as i32, false).map(|()| {
-                self.capture_preset = true;
-                self.capture_deadline = Some(self.platform.now() + CAPTURE_TIMEOUT);
-            }),
-            Command::CaptureKey => self
-                .stop(Reason::KeyCapture as i32, false)
-                .map(|()| self.capture_key = true),
+            Command::CapturePreset => self.begin_capture(Capture::Preset),
+            Command::RecordPoint(request) => {
+                self.begin_capture(Capture::Point { target: 0, request })
+            }
+            Command::BindPoint => self.begin_capture(Capture::BindPoint),
+            Command::CaptureKey => self.begin_capture(Capture::Key),
         };
         if let Err(error) = result {
             self.fail(error);
@@ -458,25 +479,36 @@ impl<P: Platform> Worker<P> {
             return std::mem::take(&mut self.record_swallowed);
         }
         self.expire_capture();
-        let Some(target) = self.record_target.take() else {
+        let Some(Capture::Point { target, request }) = self.capture else {
             return false;
         };
         self.record_swallowed = true;
         let current = self.platform.foreground();
-        if current == 0 || self.platform.own_window(current) || (target != 0 && current != target) {
+        // A hook sees the click before Windows changes the foreground window.
+        // From the UI, allow a direct click on an external window. A shortcut
+        // started in another app is restricted to that foreground window.
+        let hit = self.platform.window_at(point);
+        if hit == 0
+            || self.platform.own_window(hit)
+            || current == 0
+            || (target != 0 && current != target)
+            || (hit != current && !self.platform.own_window(current))
+        {
             if let Err(err) = self.stop(Reason::CaptureCancelled as i32, false) {
                 self.fail(err);
             }
             return true;
         }
-        self.shared.push(Event {
-            kind: POINT,
-            x: point.0,
-            y: point.1,
-            ..Event::default()
-        });
         if let Err(err) = self.stop(Reason::Point as i32, false) {
             self.fail(err);
+        } else {
+            self.shared.push(Event {
+                kind: RECORDED,
+                ticket: request,
+                x: point.0,
+                y: point.1,
+                ..Event::default()
+            });
         }
         true
     }
@@ -498,6 +530,8 @@ impl<P: Platform> Worker<P> {
         let stop = crate::engine::matches_chord(self.stop_chord, key, mods);
         let record =
             self.record_chord != 0 && crate::engine::matches_chord(self.record_chord, key, mods);
+        let recording = matches!(self.capture, Some(Capture::Point { .. }));
+        let cancel = key == 27 && (recording || matches!(self.capture, Some(Capture::BindPoint)));
         let result = if matches!(key, 0x75 | 0x77 | 0x7b) {
             if down {
                 block = true;
@@ -510,7 +544,7 @@ impl<P: Platform> Worker<P> {
             }
         } else if first
             && !stop
-            && self.capture_preset
+            && matches!(self.capture, Some(Capture::Preset))
             && !matches!(key, 16..=18 | 91 | 92 | 160..=165)
         {
             self.cancel_capture();
@@ -524,32 +558,39 @@ impl<P: Platform> Worker<P> {
             });
             block = true;
             Ok(())
-        } else if first && (stop || record || (key == 27 && self.record_target.is_some())) {
+        } else if first && (stop || record || cancel) {
             self.control_swallowed[key] = true;
             self.engine.mark_down(key);
             self.shared.invalidate();
             block = true;
             if stop {
                 self.stop(Reason::PresetStop as i32, true)
-            } else if self.record_target.is_some() {
+            } else if recording || cancel {
                 self.stop(Reason::CaptureCancelled as i32, false)
             } else {
-                self.stop(Reason::RecordReady as i32, false).map(|()| {
-                    let foreground = self.platform.foreground();
-                    self.record_target = Some(if self.platform.own_window(foreground) {
-                        0
-                    } else {
-                        foreground
-                    });
-                    self.capture_deadline = Some(self.platform.now() + CAPTURE_TIMEOUT);
-                })
+                let foreground = self.platform.foreground();
+                let target = if self.platform.own_window(foreground) {
+                    0
+                } else {
+                    foreground
+                };
+                self.begin_capture(Capture::Point { target, request: 0 })
             }
-        } else if self.capture_key && first && self.supported[key] {
-            self.capture_key = false;
+        } else if matches!(self.capture, Some(Capture::Key | Capture::BindPoint))
+            && first
+            && self.supported[key]
+        {
+            let binding = matches!(self.capture, Some(Capture::BindPoint));
+            self.cancel_capture();
             self.control_swallowed[key] = true;
             self.engine.mark_down(key);
             self.shared.push(Event {
                 kind: KEY,
+                reason: if binding {
+                    Reason::PointBinding as i32
+                } else {
+                    0
+                },
                 key: key as i32,
                 ..Event::default()
             });

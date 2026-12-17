@@ -8,7 +8,7 @@ using System.Windows.Forms;
 using MethodInvoker = System.Windows.Forms.MethodInvoker;
 using KeyHoldMacro;
 
-internal static class UiTests
+internal static partial class UiTests
 {
     [StructLayout(LayoutKind.Sequential)]
     private struct NativeRect { public int Left, Top, Right, Bottom; }
@@ -84,7 +84,12 @@ internal static class UiTests
         if (main != null) CheckLanguageBounds(main);
         Size size = form.Size; form.Size = form.MinimumSize; Application.DoEvents();
         CheckCommands(form);
-        if (main != null) CheckLanguageBounds(main);
+        if (main != null)
+        {
+            CheckLanguageBounds(main);
+            var grid = Field<DataGridView>(main, "grid");
+            Check(grid.DisplayedRowCount(false) >= 2, "mapping rows stay visible at minimum size");
+        }
         form.Size = size; Application.DoEvents();
     }
     private static void CheckLanguageBounds(MainForm form)
@@ -166,8 +171,9 @@ internal static class UiTests
             main.PreviewTheme(dark); combo.DroppedDown = false;
             combo.SelectedItem = "F"; grid.CommitEdit(DataGridViewDataErrorContexts.Commit); grid.EndEdit();
             Check(Convert.ToString(grid.Rows[0].Cells["key"].Value) == "F", "themed dropdown retains native selection and commit behavior");
-            grid.FirstDisplayedScrollingRowIndex = 8;
-            Check(grid.FirstDisplayedScrollingRowIndex == 8, "themed scrollbar preserves native grid scrolling");
+            grid.FirstDisplayedScrollingRowIndex = grid.Rows.Count - 1;
+            Check(grid.FirstDisplayedScrollingRowIndex > 0 && grid.Rows[grid.Rows.Count - 1].Displayed,
+                "themed scrollbar reaches the last mapping row");
             grid.FirstDisplayedScrollingRowIndex = 0;
         }
     }
@@ -372,7 +378,7 @@ internal static class UiTests
     {
         TestPresets();
         Type api = typeof(KeyboardWorker).GetNestedType("Api", BindingFlags.NonPublic);
-        Check((uint)api.GetMethod("kh_abi_version").Invoke(null, null) == 4u,
+        Check((uint)api.GetMethod("kh_abi_version").Invoke(null, null) == 5u,
             "actual Rust DLL loads without starting a hook");
         bool besideRunner = false;
         using (System.Diagnostics.Process process = System.Diagnostics.Process.GetCurrentProcess())
@@ -674,6 +680,7 @@ internal static class UiTests
             CheckRestorePainting(main, grid);
             Check(grid.Rows.Count == 15 && Field<KeyboardWorker>(main, "worker") == null, "main-window preview has 15 rows without installing an input hook");
             Check(Field<Button>(main, "start").Enabled && Field<Label>(main, "status").Text == L.T("已暂停。先配置按键和坐标，再切到目标应用按 F8。"), "redesigned main view starts paused with configuration available");
+            TestBattleWindows(main, args);
             Profile p = new Profile { Name = "我的工作配置" };
             Macro first = new Macro { Key = "X", X = 800, Y = 600, Label = "先点按 1，再执行原坐标", AfterMainDelayMs = 15 };
             first.BeforeActions.Add(new MacroAction { Key = "1", DelayAfterMs = 10 }); p.Macros.Add(first);

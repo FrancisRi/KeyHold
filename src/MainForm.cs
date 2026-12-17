@@ -1,10 +1,9 @@
-// WinForms main-window fixture for the historical rendering and editor integration tests.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
-using System.Threading;
+using System.Linq;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -36,7 +35,7 @@ namespace KeyHoldMacro
         public override string ToString() { return Name; }
     }
 
-    internal sealed class MainForm : FluentWindow
+    internal sealed partial class MainForm : FluentWindow
     {
         private readonly string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KeyHoldMacro", "Profiles");
         private readonly KeyboardWorker worker;
@@ -81,7 +80,7 @@ namespace KeyHoldMacro
                 audio = new FeedbackAudio(); soundSink = audio.Play;
             }
             Text = "KeyHold";
-            ClientSize = new Size(1240, 920); MinimumSize = new Size(1080, 820);
+            ClientSize = new Size(1190, 850); MinimumSize = new Size(1080, 680);
             StartPosition = FormStartPosition.CenterScreen;
             if (!previewOnly) Directory.CreateDirectory(folder);
             BuildUI();
@@ -92,7 +91,9 @@ namespace KeyHoldMacro
             }
             try
             {
+                LoadPresetFile();
                 worker = new KeyboardWorker();
+                worker.SetPresets(presets);
                 ConfigureTray();
                 LoadProfile(new Profile(), null);
                 RefreshProfiles();
@@ -109,7 +110,7 @@ namespace KeyHoldMacro
                 FormClosing += OnClosing;
                 SystemEvents.SessionSwitch += SessionChanged;
                 SystemEvents.PowerModeChanged += PowerChanged;
-                Shown += delegate { grid.ClearSelection(); grid.Rows[0].Selected = true; };
+                Shown += delegate { grid.ClearSelection(); grid.Rows[0].Selected = true; ReviewOnLoad(); };
                 workerNotifications = new WorkerNotifications(DrainWorkerEvents);
                 worker.SetNotificationWindow(workerNotifications.Handle);
             }
@@ -121,7 +122,16 @@ namespace KeyHoldMacro
             using (Font font = FluentUi.Font(10F, FontStyle.Regular))
                 width = Math.Max(width, TextRenderer.MeasureText(text, font).Width + 16);
             Button b = new FluentButton { Text = text, Width = width, Height = 36 };
-            b.Click += action; return b;
+            b.Click += (sender, args) =>
+            {
+                if (countdownTimer.Enabled)
+                {
+                    CancelCountdown();
+                    worker?.Stop(WorkerReason.CancelCountdown);
+                }
+                action(sender, args);
+            };
+            return b;
         }
         private FlowLayoutPanel Flow()
         {
@@ -130,41 +140,42 @@ namespace KeyHoldMacro
         }
         private void BuildUI()
         {
-            TableLayoutPanel root = new FluentTableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(28, 20, 28, 20), ColumnCount = 1, RowCount = 5 };
+            TableLayoutPanel root = new FluentTableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(20, 12, 20, 12), ColumnCount = 1, RowCount = 4 };
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 62));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 49));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
-            Controls.Add(root);
+            // Preserve usable rows on compact displays. A short work area
+            // scrolls the entire surface instead of collapsing the grid.
+            root.MinimumSize = new Size(1010, 630);
+            var viewport = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
+            viewport.Controls.Add(root);
+            Controls.Add(viewport);
 
-            TableLayoutPanel heading = new FluentTableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 2, RowCount = 3, Margin = new Padding(0, 0, 0, 18) };
-            heading.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); heading.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 340));
-            heading.RowStyles.Add(new RowStyle(SizeType.AutoSize)); heading.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            Label title = FluentUi.Text(L.T("宏配置"), 25F, false); title.Font = FluentUi.Font(25F, FontStyle.Bold);
+            var heading = new FluentTableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 5, RowCount = 1, Margin = new Padding(0, 0, 0, 10) };
+            for (int i = 0; i < 5; i++) heading.ColumnStyles.Add(i == 1 ? new ColumnStyle(SizeType.Percent, 100) : new ColumnStyle(SizeType.AutoSize));
+            Label title = FluentUi.Text(L.T("宏配置"), 21F, false);
+            title.Font = FluentUi.Font(21F, FontStyle.Bold);
+            title.Anchor = AnchorStyles.Left;
             heading.Controls.Add(title, 0, 0);
-            heading.Controls.Add(FluentUi.Text(L.T("让每个按键，按你的方式执行。"), 10F, true), 0, 1);
-            runState.Text = L.T("●  已暂停"); runState.AutoSize = false; runState.TextAlign = ContentAlignment.MiddleRight;
-            runState.Dock = DockStyle.Fill; runState.Font = FluentUi.Font(11F, FontStyle.Bold);
-            heading.Controls.Add(runState, 1, 0);
-            Label shortcuts = FluentUi.Text(L.T("F6 取点   ·   F8 启停   ·   F12 急停"), 9F, true);
-            shortcuts.Anchor = AnchorStyles.Top | AnchorStyles.Right; shortcuts.TextAlign = ContentAlignment.TopRight;
-            heading.Controls.Add(shortcuts, 1, 1);
-            heading.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            language.DropDownStyle = ComboBoxStyle.DropDownList; language.Width = 180;
+            var shortcuts = FluentUi.Text(L.T("F6 取点   ·   F8 启停   ·   F12 急停"), 9F, true);
+            shortcuts.Anchor = AnchorStyles.Left;
+            shortcuts.Margin = new Padding(20, 0, 0, 0);
+            heading.Controls.Add(shortcuts, 1, 0);
+            runState.Text = L.T("●  已暂停"); runState.AutoSize = true;
+            runState.Anchor = AnchorStyles.Right; runState.Font = FluentUi.Font(11F, FontStyle.Bold);
+            runState.Margin = new Padding(0, 0, 14, 0);
+            heading.Controls.Add(runState, 2, 0);
+            testSound.Text = L.T("试听提示音"); testSound.Width = 120; testSound.Height = 36;
+            testSound.Anchor = AnchorStyles.Right;
+            testSound.Click += delegate { PreviewSound(); };
+            heading.Controls.Add(testSound, 3, 0);
+            language.DropDownStyle = ComboBoxStyle.DropDownList; language.Width = 150;
             language.Items.AddRange(new object[] { "简体中文", "English" });
             language.SelectedIndex = L.Language == "en" ? 1 : 0;
             language.AccessibleName = "Language / 语言";
-            // Leave bottom space for the native combo's non-client border;
-            // its auto-size measurement can omit two physical border pixels.
-            language.Anchor = AnchorStyles.Right; language.Margin = new Padding(0, 8, 0, 8);
-            heading.Controls.Add(language, 1, 2);
-            FlowLayoutPanel headerTools = Flow(); headerTools.AutoSize = true;
-            Label languageHint = FluentUi.Text(L.T("语言切换后将重新打开配置窗口。"), 9F, true);
-            languageHint.Margin = new Padding(0, 12, 12, 0); headerTools.Controls.Add(languageHint);
-            testSound.Text = L.T("试听提示音"); testSound.Width = 118; testSound.Height = 36;
-            testSound.Margin = new Padding(0, 4, 0, 4); testSound.Click += delegate { PreviewSound(); };
-            headerTools.Controls.Add(testSound); heading.Controls.Add(headerTools, 0, 2);
+            language.Anchor = AnchorStyles.Right; language.Margin = new Padding(12, 10, 0, 10);
+            heading.Controls.Add(language, 4, 0);
             // Native combo selection (including UI Automation) must return
             // before its owning window is disposed and reconstructed.
             language.SelectedIndexChanged += delegate
@@ -174,18 +185,16 @@ namespace KeyHoldMacro
             root.Controls.Add(heading, 0, 0);
 
             settings.Dock = DockStyle.Fill; settings.Margin = new Padding(0); settings.ColumnCount = 1; settings.RowCount = 4;
-            settings.RowStyles.Add(new RowStyle(SizeType.Absolute, 160));
+            settings.RowStyles.Add(new RowStyle(SizeType.Absolute, 109));
             settings.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            settings.RowStyles.Add(new RowStyle(SizeType.Absolute, 52));
-            settings.RowStyles.Add(new RowStyle(SizeType.Absolute, 90));
+            settings.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
+            settings.RowStyles.Add(new RowStyle(SizeType.Absolute, 51));
             root.Controls.Add(settings, 0, 1);
 
-            FluentCard profileCard = new FluentCard { Dock = DockStyle.Fill };
-            TableLayoutPanel profileBody = new FluentTableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 1, Margin = new Padding(0) };
-            profileBody.RowStyles.Add(new RowStyle(SizeType.Absolute, 25));
+            FluentCard profileCard = new FluentCard { Dock = DockStyle.Fill, Padding = new Padding(14, 7, 14, 7), Margin = new Padding(0, 0, 0, 7) };
+            TableLayoutPanel profileBody = new FluentTableLayoutPanel { Dock = DockStyle.Fill, RowCount = 2, ColumnCount = 1, Margin = new Padding(0) };
             profileBody.RowStyles.Add(new RowStyle(SizeType.Absolute, 43));
             profileBody.RowStyles.Add(new RowStyle(SizeType.Absolute, 43));
-            profileBody.Controls.Add(FluentUi.Text(L.T("配置文件"), 11F, false), 0, 0);
             FlowLayoutPanel p = Flow();
             Label label = FluentUi.Text(L.T("已存配置"), 9.5F, true); label.Padding = new Padding(0, 9, 12, 0); p.Controls.Add(label);
             profiles.DropDownStyle = ComboBoxStyle.DropDownList; profiles.FlatStyle = FlatStyle.Flat; profiles.Width = 255;
@@ -195,77 +204,106 @@ namespace KeyHoldMacro
             p.Controls.Add(CreateButton(L.T("导入 JSON"), delegate { Import(); }, 106));
             p.Controls.Add(CreateButton(L.T("导出 JSON"), delegate { Export(); }, 106));
             p.Controls.Add(CreateButton(L.T("配置目录"), delegate { System.Diagnostics.Process.Start("explorer.exe", "\"" + folder + "\""); }, 100));
-            profileBody.Controls.Add(p, 0, 1);
+            profileBody.Controls.Add(p, 0, 0);
             p = Flow(); label = FluentUi.Text(L.T("配置名称"), 9.5F, true); label.Padding = new Padding(0, 9, 12, 0); p.Controls.Add(label);
             name.MaxLength = 80; name.AccessibleName = L.T("配置名称");
             FluentTextField nameField = new FluentTextField(name) { Width = 255, Height = 36, Margin = new Padding(0, 3, 12, 0) };
             name.TextChanged += Changed; p.Controls.Add(nameField);
             p.Controls.Add(CreateButton(L.T("保存配置"), delegate { SaveProfile(); }, 106));
+            usePresets.Text = L.T("启用战斗预设");
+            usePresets.Width = 235; usePresets.Margin = new Padding(12, 5, 0, 0);
+            usePresets.CheckedChanged += Changed;
+            p.Controls.Add(usePresets);
             label = FluentUi.Text(L.T("改名后保存会新建一份，原配置保留。"), 9F, true); label.Padding = new Padding(8, 10, 0, 0); p.Controls.Add(label);
-            profileBody.Controls.Add(p, 0, 2); profileCard.Controls.Add(profileBody); settings.Controls.Add(profileCard, 0, 0);
+            profileBody.Controls.Add(p, 0, 1); profileCard.Controls.Add(profileBody); settings.Controls.Add(profileCard, 0, 0);
 
             FluentCard mappingCard = new FluentCard { Dock = DockStyle.Fill, Padding = new Padding(12, 10, 12, 8), Margin = new Padding(0, 0, 0, 4) };
-            TableLayoutPanel mapping = new FluentTableLayoutPanel { Dock = DockStyle.Fill, RowCount = 2, ColumnCount = 1, Margin = new Padding(0) };
-            mapping.RowStyles.Add(new RowStyle(SizeType.Absolute, 34)); mapping.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            Label mappingTitle = FluentUi.Text(L.T("键位映射"), 12F, false); mappingTitle.Padding = new Padding(4, 0, 0, 0); mapping.Controls.Add(mappingTitle, 0, 0);
+            TableLayoutPanel mapping = new FluentTableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 1, Margin = new Padding(0) };
+            mapping.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
+            mapping.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
+            mapping.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            var tools = Flow();
+            tools.Controls.Add(CreateButton(L.T("启动前确认 · 时序"), delegate { EditTiming(); }, 154));
+            tools.Controls.Add(CreateButton(L.T("手牌校准"), delegate { CalibrateHand(); }, 132));
+            tools.Controls.Add(CreateButton(L.T("预设按键"), delegate { EditPresets(); }, 118));
+            AddRecordingTools(tools);
+            mapping.Controls.Add(tools, 0, 0);
+            mapping.Controls.Add(summary, 0, 1);
             grid.Dock = DockStyle.Fill; grid.Margin = new Padding(0); grid.AllowUserToAddRows = false; grid.AllowUserToDeleteRows = false;
             grid.AllowUserToResizeRows = false; grid.MultiSelect = false; grid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
             grid.RowHeadersVisible = false; grid.AutoGenerateColumns = false; grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
             FluentUi.ConfigureGrid(grid);
-            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "number", HeaderText = L.T("序号"), ReadOnly = true, FillWeight = 42 });
-            grid.Columns.Add(new DataGridViewCheckBoxColumn { Name = "enabled", HeaderText = L.T("启用"), FillWeight = 48 });
-            DataGridViewComboBoxColumn key = new DataGridViewComboBoxColumn { Name = "key", HeaderText = L.T("触发按键"), FillWeight = 105, FlatStyle = FlatStyle.Flat };
+            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "number", HeaderText = L.T("序号"), ReadOnly = true, MinimumWidth = 68, FillWeight = 56 });
+            grid.Columns.Add(new DataGridViewCheckBoxColumn { Name = "enabled", HeaderText = L.T("启用"), MinimumWidth = 68, FillWeight = 56 });
+            DataGridViewComboBoxColumn key = new DataGridViewComboBoxColumn { Name = "key", HeaderText = L.T("触发按键"), MinimumWidth = 126, FillWeight = 116, FlatStyle = FlatStyle.Flat };
             key.Items.Add(""); foreach (string k in KeyCatalog.Keys.Keys) key.Items.Add(k); grid.Columns.Add(key);
+            var mode = new DataGridViewComboBoxColumn { Name = "mode", HeaderText = L.T("功能"), MinimumWidth = 158, FillWeight = 152, FlatStyle = FlatStyle.Flat };
+            foreach (var item in ModeNames) mode.Items.Add(item);
+            grid.Columns.Add(mode);
+            var skill = new DataGridViewComboBoxColumn { Name = "skill", HeaderText = L.T("选牌键"), FillWeight = 90, FlatStyle = FlatStyle.Flat };
+            foreach (string k in KeyCatalog.Keys.Keys) skill.Items.Add(k);
+            grid.Columns.Add(skill);
             grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "x", HeaderText = L.T("屏幕 X"), FillWeight = 80 });
             grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "y", HeaderText = L.T("屏幕 Y"), FillWeight = 80 });
-            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "label", HeaderText = L.T("备注"), FillWeight = 205 });
-            grid.Columns.Add(new DataGridViewButtonColumn { Name = "custom", HeaderText = L.T("个性化"), FillWeight = 115 });
-            for (int i = 0; i < 15; i++) grid.Rows.Add(i + 1, false, "", 0, 0, "");
+            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "label", HeaderText = L.T("备注"), FillWeight = 148 });
+            grid.Columns.Add(new DataGridViewButtonColumn { Name = "custom", HeaderText = L.T("设置"), FillWeight = 105 });
+            foreach (DataGridViewColumn column in grid.Columns) column.SortMode = DataGridViewColumnSortMode.NotSortable;
+            grid.Rows.Add(15);
+            grid.CellValueChanged += (_, e) =>
+            {
+                if (!loading && e.RowIndex >= 0 && e.ColumnIndex == mode.Index) UpdateCustom(grid.Rows[e.RowIndex]);
+            };
+            grid.CellFormatting += (_, e) =>
+            {
+                if (e.RowIndex < 0) return;
+                var row = grid.Rows[e.RowIndex];
+                if (e.ColumnIndex == skill.Index && row.Cells["skill"].ReadOnly)
+                { e.Value = ""; e.FormattingApplied = true; }
+                if (e.ColumnIndex == key.Index && Conflict(row))
+                    e.CellStyle.ForeColor = e.CellStyle.SelectionForeColor = Palette.Danger;
+            };
             grid.CellContentClick += delegate(object sender, DataGridViewCellEventArgs e)
             { if (e.RowIndex >= 0 && e.ColumnIndex == grid.Columns["custom"].Index) EditMacro(e.RowIndex); };
             grid.CellValueChanged += Changed;
             grid.CurrentCellDirtyStateChanged += delegate { if (grid.IsCurrentCellDirty) grid.CommitEdit(DataGridViewDataErrorContexts.Commit); };
             grid.DataError += delegate(object sender, DataGridViewDataErrorEventArgs e) { e.ThrowException = false; status.Text = L.T("表格值无效，请重新输入。"); };
-            mapping.Controls.Add(grid, 0, 1); mappingCard.Controls.Add(mapping); settings.Controls.Add(mappingCard, 0, 1);
+            mapping.Controls.Add(grid, 0, 2); mappingCard.Controls.Add(mapping); settings.Controls.Add(mappingCard, 0, 1);
 
-            p = Flow(); p.Padding = new Padding(0, 5, 0, 0);
+            p = Flow();
             p.Controls.Add(CreateButton(L.T("录入选中行按键"), delegate { captureRow = SelectedRow(); worker.CaptureKey(); }, 152));
             p.Controls.Add(CreateButton(L.T("准备取点（F6）"), delegate
             {
-                captureRow = SelectedRow(); worker.Stop(WorkerReason.PreparePoint);
-                picked.Text = L.F("待取点：第 {0} 行；切换到目标应用后按 F6。", captureRow + 1);
+                pendingPointRow = SelectedRow(); worker.Stop(WorkerReason.PreparePoint);
+                picked.Text = L.F("待取点：第 {0} 行；切换到目标应用后按 F6。", pendingPointRow + 1);
             }, 148));
-            p.Controls.Add(CreateButton(L.T("个性化设置"), delegate { EditMacro(SelectedRow()); }, 118));
+            p.Controls.Add(recordRow);
+            p.Controls.Add(CreateButton(L.T("编辑选中功能"), delegate { EditMacro(SelectedRow()); }, 168));
             p.Controls.Add(CreateButton(L.T("清空选中行"), delegate
             {
-                int i = SelectedRow(); grid.Rows[i].SetValues(i + 1, false, "", 0, 0, ""); grid.Rows[i].Tag = null; UpdateCustom(grid.Rows[i]); Changed(this, EventArgs.Empty);
+                int i = SelectedRow(); LoadRow(i, null); Changed(this, EventArgs.Empty);
             }, 118));
             picked.AutoSize = true; picked.Padding = new Padding(4, 11, 0, 0); picked.Font = FluentUi.Font(9F, FontStyle.Regular); picked.Tag = "muted"; p.Controls.Add(picked);
             settings.Controls.Add(p, 0, 2);
 
-            FluentCard behaviorCard = new FluentCard { Dock = DockStyle.Fill, Padding = new Padding(16, 10, 16, 8), Margin = new Padding(0, 0, 0, 6) };
-            TableLayoutPanel behavior = new FluentTableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = new Padding(0) };
-            behavior.RowStyles.Add(new RowStyle(SizeType.Absolute, 35)); behavior.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            FluentCard behaviorCard = new FluentCard { Dock = DockStyle.Fill, Padding = new Padding(16, 5, 16, 5), Margin = new Padding(0, 0, 0, 5) };
             FlowLayoutPanel toggles = Flow(); suppress.Text = L.T("拦截宏按键（不传给目标应用）"); suppress.Width = 340;
             pauseFocus.Text = L.T("切换前台窗口时自动暂停"); pauseFocus.Width = L.Language == "en" ? 340 : 310;
             suppress.Margin = pauseFocus.Margin = new Padding(0, 0, 24, 0);
             suppress.CheckedChanged += Changed; pauseFocus.CheckedChanged += Changed;
             sound.Text = L.T("状态提示音"); sound.Width = 180; sound.MinimumSize = new Size(180, 32); sound.Margin = new Padding(0);
             sound.Checked = soundEnabled; sound.CheckedChanged += delegate { ChangeSound(); };
-            toggles.Controls.Add(suppress); toggles.Controls.Add(pauseFocus); toggles.Controls.Add(sound); behavior.Controls.Add(toggles, 0, 0);
-            Label behaviorHint = FluentUi.Text(L.T("新键接管只移动、不松左键；短按完成个性化序列。每组最多 15 个宏，坐标为桌面物理像素。"), 9F, true);
-            behaviorHint.AutoSize = false; behaviorHint.Dock = DockStyle.Fill;
-            behavior.Controls.Add(behaviorHint, 0, 1);
-            behaviorCard.Controls.Add(behavior); settings.Controls.Add(behaviorCard, 0, 3);
+            toggles.Controls.Add(suppress); toggles.Controls.Add(pauseFocus); toggles.Controls.Add(sound); behaviorCard.Controls.Add(toggles);
+            settings.Controls.Add(behaviorCard, 0, 3);
 
-            p = Flow(); p.Padding = new Padding(0, 10, 0, 0);
+            p = Flow();
             start.Text = L.T("3 秒后启用并最小化"); start.Width = 218; start.Height = 38; start.Margin = new Padding(0, 3, 10, 3);
             start.Click += delegate
             {
                 if (countdownTimer.Enabled) { CancelCountdown(); worker.Stop(WorkerReason.CancelCountdown); return; }
                 try
                 {
-                    GetProfile(); countdownVersion = worker.NewStartRequest();
+                    if (NeedsConfirmation()) { EditTiming(); return; }
+                    GetStartProfile(); countdownVersion = worker.NewStartRequest();
                     countdownClock.Restart();
                     countdownTimer.Start(); TickCountdown(this, EventArgs.Empty);
                     status.Text = L.T("请切换到目标应用，3 秒后启用……");
@@ -276,12 +314,17 @@ namespace KeyHoldMacro
             FluentButton stop = (FluentButton)CreateButton(L.T("立即停止 · F12"), delegate { EmergencyStop(); }, 170); stop.Tone = FluentButtonTone.Danger; p.Controls.Add(stop);
             p.Controls.Add(CreateButton(L.T("最小化到托盘"), delegate { WindowState = FormWindowState.Minimized; }, 152));
             label = FluentUi.Text(L.T("切换到目标应用后，也可按 F8 启用。"), 9F, true); label.Padding = new Padding(8, 13, 0, 0); p.Controls.Add(label); root.Controls.Add(p, 0, 2);
-            cursor.Dock = DockStyle.Fill; cursor.Padding = new Padding(0, 3, 0, 0); cursor.Font = FluentUi.Font(9F, FontStyle.Regular); cursor.Tag = "muted";
-            root.Controls.Add(cursor, 0, 3);
-            FluentCard statusCard = new FluentCard { Dock = DockStyle.Fill, Padding = new Padding(12, 2, 12, 2), CornerRadius = 6, Margin = new Padding(0) };
-            status.Dock = DockStyle.Fill; status.TextAlign = ContentAlignment.MiddleLeft; status.BackColor = Color.Transparent; status.Font = FluentUi.Font(9F, FontStyle.Regular);
+            var statusCard = new FluentCard { Dock = DockStyle.Fill, Padding = new Padding(12, 2, 12, 2), CornerRadius = 6, Margin = new Padding(0) };
+            var footer = new FluentTableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
+            footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 345));
+            status.Dock = DockStyle.Fill; status.TextAlign = ContentAlignment.MiddleLeft; status.AutoEllipsis = true;
+            status.Font = FluentUi.Font(9F, FontStyle.Regular);
             status.Text = L.T("已暂停。先配置按键和坐标，再切到目标应用按 F8。");
-            statusCard.Controls.Add(status); root.Controls.Add(statusCard, 0, 4);
+            cursor.Dock = DockStyle.Fill; cursor.TextAlign = ContentAlignment.MiddleRight;
+            cursor.Font = FluentUi.Font(9F, FontStyle.Regular); cursor.Tag = "muted";
+            footer.Controls.Add(status, 0, 0); footer.Controls.Add(cursor, 1, 0);
+            statusCard.Controls.Add(footer); root.Controls.Add(statusCard, 0, 3);
         }
         private void ConfigureTray()
         {
@@ -314,7 +357,7 @@ namespace KeyHoldMacro
         }
         private void SetRunning(bool value)
         {
-            settings.Enabled = !value; start.Enabled = !value; testSound.Enabled = !value;
+            language.Enabled = !value; settings.Enabled = !value; start.Enabled = !value; testSound.Enabled = !value;
             tray.Text = value ? L.T("KeyHold：运行中（F12 停止）") : L.T("KeyHold：已暂停");
             runState.Text = value ? L.T("●  运行中") : L.T("●  已暂停");
             runState.ForeColor = value ? Palette.Success : Palette.Muted;
@@ -367,15 +410,39 @@ namespace KeyHoldMacro
             if (e.Kind == "start")
             {
                 if (e.StartVersion != worker.StartVersion) return;
+                bindingPoint = null; recording = null;
+                SetRunning(false);
                 CancelCountdown();
-                if (editing != null) { worker.Stop(WorkerReason.CloseEditor); return; }
-                try { worker.Start(GetProfile(), e.Window, e.StartVersion); }
+                if (editing != null || settingsOpen || !Native.IsWindowEnabled(Handle)) { worker.Stop(WorkerReason.CloseEditor); return; }
+                try { worker.Start(GetStartProfile(), e.Window, e.StartVersion); }
                 catch (Exception ex) { warning = ex.Message; Error(warning, false); }
             }
-            else if (e.Kind == "running") { SetRunning(true); status.Text = e.Text; }
-            else if (e.Kind == "stopped") { CancelCountdown(); SetRunning(false); status.Text = e.Text; if (e.Reason == WorkerReason.F12) actionPoint = null; }
+            else if (e.Kind == "running" && e.StartVersion == worker.StartVersion) { SetRunning(true); status.Text = e.Text; }
+            else if (e.Kind == "stopped")
+            {
+                CancelCountdown(); SetRunning(false); status.Text = e.Text;
+                if (e.Reason != WorkerReason.KeyCapture) presetEditor?.EndCapture();
+                if (e.Reason is WorkerReason.F12 or WorkerReason.PresetStop or WorkerReason.CaptureCancelled)
+                { actionPoint = null; pendingPointRow = null; }
+                if (e.Reason == WorkerReason.CancelCountdown) return;
+                if (e.Reason == WorkerReason.PointBinding && bindingPoint != null)
+                    settings.Enabled = language.Enabled = start.Enabled = false;
+                else bindingPoint = null;
+                if (e.Reason != WorkerReason.Point && e.Reason != WorkerReason.RecordReady) recording = null;
+                if (e.Reason == WorkerReason.RecordReady)
+                {
+                    pendingPointRow = null;
+                    runState.Text = L.T("●  录制中");
+                    picked.Text = "";
+                }
+            }
+            else if (e.Kind == "recorded") ReceiveRecording(e);
+            else if (e.Kind == "key" && e.Reason == WorkerReason.PointBinding) FinishPointBinding(e.Key);
+            else if (e.Kind == "preset") presetEditor?.Receive(e.Key, e.X);
             else if (e.Kind == "error")
             {
+                recording = null; bindingPoint = null; pendingPointRow = null;
+                presetEditor?.EndCapture();
                 feedback.Clear(); actionPoint = null; CancelCountdown(); SetRunning(false);
                 warning = e.Text; Error(warning, false);
             }
@@ -386,14 +453,15 @@ namespace KeyHoldMacro
                     Action<int, int> receive = actionPoint; actionPoint = null;
                     receive(e.X, e.Y); SetRunning(false); return;
                 }
-                SetRunning(false); int row = SelectedRow();
-                grid.Rows[row].Cells["x"].Value = e.X; grid.Rows[row].Cells["y"].Value = e.Y;
-                picked.Text = L.F("第 {0} 行已取点：({1}, {2})", row + 1, e.X, e.Y);
-                Changed(this, EventArgs.Empty);
-                tray.ShowBalloonTip(1500, L.T("已读取鼠标坐标"), picked.Text, ToolTipIcon.Info);
+                if (settingsOpen || editing != null || !Enabled) return;
+                SetRunning(false); int row = pendingPointRow ?? SelectedRow();
+                pendingPointRow = null;
+                FillPoint(row, new Point(e.X, e.Y));
+                if (!previewOnly) tray.ShowBalloonTip(1500, L.T("已读取鼠标坐标"), picked.Text, ToolTipIcon.Info);
             }
             else if (e.Kind == "key")
             {
+                if (settingsOpen || editing != null || !Enabled) return;
                 foreach (KeyValuePair<string, int> k in KeyCatalog.Keys)
                     if (k.Value == e.Key) { grid.Rows[captureRow].Cells["key"].Value = k.Key; break; }
                 grid.Rows[captureRow].Cells["enabled"].Value = true;
@@ -416,7 +484,7 @@ namespace KeyHoldMacro
             try
             {
                 IntPtr target = Native.GetForegroundWindow();
-                worker.Start(GetProfile(), target, countdownVersion);
+                worker.Start(GetStartProfile(), target, countdownVersion);
                 WindowState = FormWindowState.Minimized;
             }
             catch (Exception ex) { Error(ex.Message); }
@@ -426,7 +494,7 @@ namespace KeyHoldMacro
             Point point = new Point(x, y);
             if (lastCursor == point && lastDesktop == desktop) return;
             lastCursor = point; lastDesktop = desktop;
-            cursor.Text = L.F("当前鼠标坐标：X = {0}    Y = {1}    |    当前桌面：{2}", x, y, desktop);
+            cursor.Text = $"X = {x}    Y = {y}     ·     {desktop.Width} × {desktop.Height}";
         }
         private void CancelCountdown()
         {
@@ -436,6 +504,7 @@ namespace KeyHoldMacro
         { EmergencyStop(true); }
         private void EmergencyStop(bool confirm)
         {
+            recording = null; bindingPoint = null; actionPoint = null; pendingPointRow = null;
             CancelCountdown(); if (worker != null) worker.Stop(WorkerReason.Requested, confirm);
         }
         private void ChangeSound()
@@ -467,28 +536,25 @@ namespace KeyHoldMacro
         private void SessionChanged(object sender, SessionSwitchEventArgs e) { worker.Stop(WorkerReason.SessionChanged); }
         private void PowerChanged(object sender, PowerModeChangedEventArgs e) { if (e.Mode == PowerModes.Suspend) worker.Stop(WorkerReason.Suspend); }
         private int SelectedRow() { return grid.CurrentCell == null ? 0 : grid.CurrentCell.RowIndex; }
-        private static void UpdateCustom(DataGridViewRow row)
-        {
-            Macro m = row.Tag as Macro;
-            row.Cells["custom"].Value = m == null || (m.MouseMode == "Hold" && m.BeforeActions.Count + m.AfterActions.Count == 0)
-                ? L.T("设置") : (m.MouseMode == "Click" ? L.T("点击") : L.T("按住")) + " · " + m.BeforeActions.Count + "/" + m.AfterActions.Count;
-        }
         private void EditMacro(int rowIndex)
         {
             try
             {
                 EmergencyStop(false); grid.EndEdit();
                 DataGridViewRow row = grid.Rows[rowIndex];
+                if (Mode(row) == Technique.HandTarget) { CalibrateHand(); return; }
+                if (Mode(row) != Technique.Custom) { EditTiming(); return; }
                 string key = Convert.ToString(row.Cells["key"].Value); int vk, x, y;
                 if (!KeyCatalog.TryGet(key, out vk)) throw new ArgumentException(L.T("请先为该行选择宏按键。"));
                 if (!Int32.TryParse(Convert.ToString(row.Cells["x"].Value), out x) || !Int32.TryParse(Convert.ToString(row.Cells["y"].Value), out y))
                     throw new ArgumentException(L.T("请先填写有效的原坐标。"));
-                Macro current = row.Tag as Macro; current = current == null ? new Macro() : current.Clone();
+                Macro current = MacroFor(row);
+                current.Technique = Technique.Custom; current.SkillKey = null;
                 current.Key = key; current.X = x; current.Y = y;
                 using (MacroEditor dialog = new MacroEditor(current, delegate(Action<int, int> receive)
                 {
                     worker.Stop(WorkerReason.ActionPoint); actionPoint = receive;
-                }, delegate { actionPoint = null; }))
+                }, delegate { actionPoint = null; }, BattleSettings.Resolve(battle)))
                 {
                     editing = dialog;
                     if (dialog.ShowDialog(this) == DialogResult.OK)
@@ -501,12 +567,13 @@ namespace KeyHoldMacro
         private void Changed(object sender, EventArgs e)
         {
             if (loading) return; dirty = true;
+            RefreshSummary();
             Text = "KeyHold · " + name.Text + " *";
         }
         private Profile GetProfile()
         {
             grid.EndEdit(); Validate();
-            Profile p = new Profile { Name = name.Text.Trim(), SuppressKeys = suppress.Checked, PauseOnFocusLoss = pauseFocus.Checked };
+            Profile p = new Profile { Name = name.Text.Trim(), Battle = battle?.Copy(), DisablePresets = !usePresets.Checked, SuppressKeys = suppress.Checked, PauseOnFocusLoss = pauseFocus.Checked };
             for (int i = 0; i < 15; i++)
             {
                 DataGridViewRow r = grid.Rows[i]; string key = Convert.ToString(r.Cells["key"].Value);
@@ -516,10 +583,15 @@ namespace KeyHoldMacro
                     if (enabled) throw new ArgumentException(L.F("第 {0} 行已启用，请先选择宏按键。", i + 1));
                     continue;
                 }
-                int x, y;
-                if (!Int32.TryParse(Convert.ToString(r.Cells["x"].Value), out x) || !Int32.TryParse(Convert.ToString(r.Cells["y"].Value), out y))
+                Macro m = MacroFor(r);
+                bool validX = Int32.TryParse(Convert.ToString(r.Cells["x"].Value), out int x) && x is >= -100000 and <= 100000;
+                bool validY = Int32.TryParse(Convert.ToString(r.Cells["y"].Value), out int y) && y is >= -100000 and <= 100000;
+                if (!r.Cells["x"].ReadOnly && (!validX || !validY))
                     throw new ArgumentException(L.F("第 {0} 行坐标必须是整数。", i + 1));
-                Macro m = r.Tag as Macro; m = m == null ? new Macro() : m.Clone();
+                if (!validX) x = m.X;
+                if (!validY) y = m.Y;
+                m.Technique = Mode(r);
+                m.SkillKey = BattleSettings.UsesSkill(m.Technique) ? (string)r.Cells["skill"].Value : null;
                 m.Enabled = enabled; m.Key = key; m.X = x; m.Y = y; m.Label = Convert.ToString(r.Cells["label"].Value);
                 p.Macros.Add(m);
             }
@@ -531,18 +603,16 @@ namespace KeyHoldMacro
             try
             {
                 name.Text = p.Name; suppress.Checked = p.SuppressKeys; pauseFocus.Checked = p.PauseOnFocusLoss;
-                for (int i = 0; i < 15; i++)
-                {
-                    if (i < p.Macros.Count)
-                    { Macro m = p.Macros[i]; grid.Rows[i].SetValues(i + 1, m.Enabled, m.Key, m.X, m.Y, m.Label); grid.Rows[i].Tag = m.Clone(); }
-                    else { grid.Rows[i].SetValues(i + 1, false, "", 0, 0, ""); grid.Rows[i].Tag = null; }
-                    UpdateCustom(grid.Rows[i]);
-                }
+                battle = p.Battle?.Copy() ?? presets.DefaultTiming();
+                timingConfirmed = false; pendingPointRow = null; recording = null; bindingPoint = null; picked.Text = "";
+                usePresets.Checked = !p.DisablePresets;
+                for (int i = 0; i < 15; i++) LoadRow(i, i < p.Macros.Count ? p.Macros[i] : null);
+                RefreshSummary();
                 currentPath = path; loadedName = p.Name; dirty = false;
                 Text = "KeyHold · " + p.Name;
                 if (path != null) Remember(path);
             }
-            finally { loading = false; }
+            finally { loading = false; UpdatePointTools(); }
         }
         private void RefreshProfiles()
         {
@@ -563,7 +633,7 @@ namespace KeyHoldMacro
         {
             ProfileItem item = profiles.SelectedItem as ProfileItem;
             if (item == null || !DiscardOrSave()) return;
-            try { LoadProfile(ProfileStore.Read(item.Path), item.Path); status.Text = L.T("已读取配置：") + name.Text; }
+            try { LoadProfile(ProfileStore.Read(item.Path), item.Path); status.Text = L.T("已读取配置：") + name.Text; ReviewOnLoad(); }
             catch (Exception ex) { Error(ex.Message); }
         }
         private bool SaveProfile()
@@ -599,7 +669,7 @@ namespace KeyHoldMacro
             if (!DiscardOrSave()) return;
             using (OpenFileDialog d = new OpenFileDialog { Filter = L.T("JSON 配置 (*.json)|*.json"), Title = L.T("导入配置") })
                 if (d.ShowDialog(this) == DialogResult.OK)
-                    try { LoadProfile(ProfileStore.Read(d.FileName), null); dirty = true; status.Text = L.T("已导入；点击保存配置后可反复读取。"); }
+                    try { LoadProfile(ProfileStore.Read(d.FileName), null); Changed(this, EventArgs.Empty); status.Text = L.T("已导入；点击保存配置后可反复读取。"); ReviewOnLoad(); }
                     catch (Exception ex) { Error(ex.Message); }
         }
         private void Export()
@@ -660,6 +730,7 @@ namespace KeyHoldMacro
             }
             if (workerNotifications != null) workerNotifications.Dispose();
             if (audio != null) audio.Dispose();
+            tray.ContextMenuStrip?.Dispose();
             tray.Dispose();
         }
         protected override void Dispose(bool disposing)

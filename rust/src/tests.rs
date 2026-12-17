@@ -12,6 +12,7 @@ struct Fake {
     time: Duration,
     cursor: Option<Point>,
     foreground: isize,
+    hit: Option<isize>,
     events: Vec<String>,
     fail_press: bool,
     fail_mouse_up: bool,
@@ -86,6 +87,9 @@ impl Platform for Fake {
     }
     fn own_window(&self, window: isize) -> bool {
         window == 99
+    }
+    fn window_at(&self, _: Point) -> isize {
+        self.hit.unwrap_or(self.foreground)
     }
     fn validate_point(&self, point: Point) -> Result<()> {
         if point.0 == 10000 {
@@ -842,8 +846,11 @@ fn record_consumes_only_one_physical_click_and_can_be_cancelled() {
     assert_eq!(events(&w)[0].reason, Reason::RecordReady as i32);
     assert!(w.mouse_button(1, true, (-72, 85)));
     assert!(w.mouse_button(1, false, (0, 0)));
-    let point = events(&w)[0];
-    assert_eq!((point.kind, point.x, point.y), (POINT, -72, 85));
+    let point = events(&w).pop().unwrap();
+    assert_eq!(
+        (point.kind, point.x, point.y, point.ticket),
+        (crate::worker::RECORDED, -72, 85, 0)
+    );
     assert!(!w.mouse_button(1, true, (0, 0)));
     assert!(!w.mouse_button(1, false, (0, 0)));
     w.command(Command::Shortcuts(0x178, 70));
@@ -851,6 +858,92 @@ fn record_consumes_only_one_physical_click_and_can_be_cancelled() {
     press(&mut w, 0x7b);
     assert!(!w.mouse_button(1, true, (0, 0)));
     assert!(w.platform.events.is_empty());
+}
+
+#[test]
+fn recording_releases_hold_and_does_not_restart_after_cancel() {
+    let mut w = worker();
+    enable(&mut w, simple());
+    assert!(w.key(69, true));
+    let ticket = w.shared.ticket();
+    w.key(162, true);
+    press(&mut w, 121);
+    assert_ne!(w.shared.ticket(), ticket);
+    assert_eq!(w.platform.events, ["down:100,200", "up"]);
+    assert!(w.key(69, false));
+    press(&mut w, 121);
+    w.key(162, false);
+    let log = events(&w);
+    assert_eq!((log[0].reason, log[0].cue), (Reason::RecordReady as i32, 2));
+    assert_eq!(log[1].reason, Reason::CaptureCancelled as i32);
+    assert!(!w.mouse_button(1, true, (10, 50)));
+    assert!(!w.key(69, true));
+    assert_eq!(w.platform.events.len(), 2);
+}
+
+#[test]
+fn toolbar_recording_accepts_an_external_click_and_preserves_the_pair_after_stop() {
+    let mut w = worker();
+    w.platform.foreground = 99;
+    w.platform.hit = Some(42);
+    w.command(Command::Shortcuts(0x178, 0));
+    w.command(Command::RecordPoint(17));
+    assert_eq!(w.service(), Some(Duration::from_secs(15)));
+    assert!(w.mouse_button(1, true, (-112, 86)));
+    press(&mut w, 0x7b);
+    assert!(w.mouse_button(1, false, (0, 0)));
+    assert!(!w.mouse_button(1, true, (0, 0)));
+    let recorded: Vec<_> = events(&w)
+        .into_iter()
+        .filter(|e| e.kind == crate::worker::RECORDED)
+        .collect();
+    assert_eq!(recorded.len(), 1);
+    let p = recorded[0];
+    assert_eq!((p.ticket, p.x, p.y), (17, -112, 86));
+    assert!(w.platform.events.is_empty());
+}
+
+#[test]
+fn recording_rejects_own_window_unrelated_window_and_expired_clicks() {
+    let mut w = worker();
+    for hit in [99, 43, 0] {
+        w.platform.hit = Some(hit);
+        w.command(Command::RecordPoint(0));
+        assert!(w.mouse_button(1, true, (4, 4)));
+        assert!(w.mouse_button(1, false, (4, 4)));
+        assert!(events(&w).iter().all(|e| e.kind == STOPPED));
+    }
+    w.command(Command::RecordPoint(0));
+    w.platform.time = Duration::from_secs(15);
+    assert!(!w.mouse_button(1, true, (4, 4)));
+    assert!(!w.mouse_button(1, false, (4, 4)));
+    assert_eq!(
+        events(&w).last().unwrap().reason,
+        Reason::CaptureCancelled as i32
+    );
+}
+
+#[test]
+fn point_binding_cancels_on_escape_or_timeout_and_accepts_one_key() {
+    let mut w = worker();
+    w.command(Command::BindPoint);
+    press(&mut w, 27);
+    assert!(!w.key(69, true));
+    assert!(!w.key(69, false));
+    w.command(Command::BindPoint);
+    w.platform.time = Duration::from_secs(15);
+    assert!(!w.key(69, true));
+    assert!(!w.key(69, false));
+    assert!(events(&w).iter().all(|e| e.kind == STOPPED));
+    w.command(Command::BindPoint);
+    press(&mut w, 70);
+    assert_eq!(w.service(), None);
+    let key = events(&w).pop().unwrap();
+    assert_eq!(
+        (key.kind, key.key, key.reason),
+        (KEY, 70, Reason::PointBinding as i32)
+    );
+    assert!(!w.key(70, true));
 }
 
 #[test]

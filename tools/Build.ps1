@@ -52,14 +52,11 @@ try {
             if ($LASTEXITCODE -ne 0) { throw "Test failed: $suite" }
         }
     } else {
-        if (!$OutputDirectory) { $OutputDirectory = Join-Path $project '.build\winui' }
+        if (!$OutputDirectory) { $OutputDirectory = Join-Path $project '.build\desktop' }
         $out = [IO.Path]::GetFullPath($OutputDirectory)
         & $dotnet publish KeyHold.csproj -c Release -o $out
-        if ($LASTEXITCODE -ne 0) { throw 'WinUI 3 publish failed.' }
+        if ($LASTEXITCODE -ne 0) { throw 'WinForms publish failed.' }
         Copy-Item -LiteralPath $dll -Destination $out -Force
-        if ((Join-Path $out 'KeyHold.exe.config') -ne (Join-Path $project 'KeyHold.exe.config')) {
-            Copy-Item -LiteralPath (Join-Path $project 'KeyHold.exe.config') -Destination $out -Force
-        }
         Write-Output ('Build succeeded: ' + (Join-Path $out 'KeyHold.exe'))
     }
 } finally {

@@ -94,7 +94,7 @@ public sealed class BattleSettings
             throw new ArgumentException(L.T("技能连点的两段间隔不能同时为 0。"));
         if (Slots is not (3 or 5) || SlotKeys == null || SlotKeys.Length != 5 ||
             Array.Exists(SlotKeys, key => !KeyCatalog.TryGet(key, out _)) ||
-            new HashSet<string>(SlotKeys[..Slots]).Count != Slots)
+            new HashSet<string>(new ArraySegment<string>(SlotKeys, 0, Slots)).Count != Slots)
             throw new ArgumentException(L.T("请选择 3 或 5 格手牌，每格按键须有效且互不重复。"));
         foreach (int pixel in new[] { Left, Top, Right, Bottom })
             if (pixel is < -100000 or > 100000) throw new ArgumentException(L.T("坐标超出支持范围。"));

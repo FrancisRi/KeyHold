@@ -4,7 +4,7 @@
 
 适用于 **Windows 11** 的后台按键与鼠标宏工具。将一个按键映射到屏幕坐标，按住时保持鼠标左键；也可以为每个键编排前置、后置动作及时间间隔。
 
-KeyHold 使用 WinUI 3 主窗口和 Rust 后台。宏状态机、键盘钩子、动作调度及模拟输入由 Rust 执行。程序启动时始终暂停，不显示游戏内覆盖层。
+KeyHold 使用基于 .NET Framework 4.8 的 WinForms 界面和 Rust 后台。宏状态机、键盘钩子、动作调度及模拟输入由 Rust 执行。程序启动时始终暂停，不显示游戏内覆盖层。
 
 ## 功能
 
@@ -22,7 +22,7 @@ KeyHold 使用 WinUI 3 主窗口和 Rust 后台。宏状态机、键盘钩子、
 - 简体中文 / English 界面，首次按系统语言选择，并记住手动选择。
 - 全屏状态提示音：区分启用、暂停、紧急停止和错误，支持关闭、记住设置及安全试听。
 
-![KeyHold v0.4.0 深色主界面](docs/screenshots/main-dark.png)
+![轻量版主窗口与战斗示例](docs/screenshots/desktop.png)
 
 ![每键个性化设置](docs/screenshots/editor-dark.png)
 
@@ -30,9 +30,9 @@ v0.4.0 浅色预览：[主界面](docs/screenshots/main-light.png) · [个性化
 
 ## 获取与运行
 
-下载 [KeyHold v0.6.0 Windows x64 便携版 ZIP](https://github.com/FrancisRi/KeyHold/releases/download/v0.6.0/KeyHold-v0.6.0-win-x64.zip)，或在 [Releases](https://github.com/FrancisRi/KeyHold/releases) 查看版本说明及 SHA-256 校验文件。也可以下载源码后自行编译。
+下载 [KeyHold v0.6.0 Windows x64 轻量便携版 ZIP](https://github.com/FrancisRi/KeyHold/releases/download/v0.6.0/KeyHold-v0.6.0-win-x64.zip)。在 [Releases](https://github.com/FrancisRi/KeyHold/releases) 查看版本说明及 SHA-256 校验文件。也可以下载源码后自行编译。
 
-系统要求为 Windows 11 x64。便携包随附 .NET 8、Windows App SDK 和 Rust 后台，解压及移动时保留整个目录。
+轻量版面向 Windows 11 x64，使用系统的 .NET Framework 4.8 或 4.8.1。请解压到新目录并保留所有 DLL 和配置文件。覆盖旧目录会留下旧版运行库。
 
 1. 将发行包解压到普通文件夹。
 2. 双击 `KeyHold.exe`，程序以暂停状态打开。
@@ -44,6 +44,7 @@ v0.4.0 浅色预览：[主界面](docs/screenshots/main-light.png) · [个性化
 
 | 快捷键 | 功能 |
 | --- | --- |
+| Ctrl+F10 | [录制取点](使用说明.md#录制取点)。15 秒内单击目标位置，选候选点后点「带入本行」，空行再按触发键 |
 | F6 | 暂停并将当前鼠标坐标填入选中项 |
 | F8 | 启用 / 暂停 |
 | F12 | 紧急停止与释放 |
@@ -73,7 +74,7 @@ rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
 .\Start.cmd
 ```
 
-`Build.cmd` 将 WinUI 3、.NET 8 和 Rust 后台发布到 `.build\winui`。首次构建需要访问 NuGet。`Start.cmd` 从该目录启动新版，也可以直接运行其中的 `KeyHold.exe`。便携分发时复制整个目录。无人值守构建可直接执行 `.\tools\Build.ps1`。
+`Build.cmd` 将 WinForms 程序、JSON 依赖和 Rust 后台发布到 `.build\desktop`。首次构建需要访问 NuGet。`Start.cmd` 从该目录启动新版，也可以直接运行其中的 `KeyHold.exe`。便携分发时复制整个目录。无人值守构建可直接执行 `.\tools\Build.ps1`。运行 `.\tools\Package.ps1` 会从空目录构建便携 ZIP 并生成 SHA-256 校验文件。
 
 ## 测试
 
@@ -83,18 +84,17 @@ rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
 
 默认测试不安装真实键盘钩子、不发送真实鼠标或键盘输入，也不播放真实声音：
 
-- Rust 引擎、后台逻辑和原生接口：31 项测试，使用假输入及虚拟时钟验证关键行为。
+- Rust 引擎、后台逻辑和原生接口：41 项测试，使用假输入及虚拟时钟验证关键行为。
 - C# 参考引擎及配置、提示音：309 项检查；C# 参考后台：32 项假 Win32 检查。参考引擎和后台只参与测试。
-- 个性化编辑器、旧主窗口回归和 Rust 桥接：602 项检查，需 Windows 桌面环境。
+- 主窗口、战斗设置、个性化编辑器和 Rust 桥接共 980 项检查，需 Windows 桌面环境。
 
-`tests/WinUiStartup.ps1` 可检查已打开并暂停的 WinUI 3 主窗口，包括标题栏、15 行键位、实时坐标以及本地运行库加载。
+`tests/DesktopStartup.ps1` 可检查已打开的轻量版窗口、暂停状态、实时坐标及程序模块。
 
 `tests/ScrollInteractionTests.cs` 和 `tests/StartupPaintTests.cs` 是可选桌面验证，不包含在默认测试中。前者会移动真实鼠标并仅拖动无宏监听预览里的滚动条；后者显示预览并捕获启动、按键选择后全屏窗口遮挡/最小化恢复及连续悬停帧（无边框窗口模拟遮挡，不模拟独占显示模式切换）。运行可选验证时应保持测试窗口不受遮挡。
 
 ## 项目结构
 
 ```text
-MainWindow.xaml  WinUI 3 主窗口布局
 src/             主窗口逻辑、个性化编辑器、配置存储、提示音和 DLL 桥接
 rust/            Rust 宏引擎、Windows 输入后台及其测试
 tests/           C# 参考引擎、配置及界面验证

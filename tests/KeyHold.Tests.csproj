@@ -1,7 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>12.0</LangVersion>
     <PlatformTarget>x64</PlatformTarget>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
@@ -13,6 +14,7 @@
     <ApplicationIcon Condition="'$(DesktopSuite)' == 'true'">..\assets\KeyHold.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="System.Text.Json" Version="8.0.6" />
     <Compile Include="..\src\Core.cs;..\src\Battle.cs;..\src\Feedback.cs;..\src\Localization.cs;$(Suite).cs" />
   </ItemGroup>
   <ItemGroup Condition="'$(Suite)' == 'CoreTests'">
@@ -22,9 +24,11 @@
     <Compile Include="LegacyEngine.cs;LegacyKeyboardWorker.cs" />
   </ItemGroup>
   <ItemGroup Condition="'$(DesktopSuite)' == 'true'">
-    <FrameworkReference Include="Microsoft.WindowsDesktop.App.WindowsForms" />
+    <Compile Include="DesktopTests.cs" Condition="'$(Suite)' == 'UiTests'" />
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
     <None Include="..\examples\battle.json" Link="battle.json" CopyToOutputDirectory="PreserveNewest" />
-    <Compile Include="..\src\FluentUi.cs;..\src\MacroEditor.cs;..\src\Native.cs;..\src\KeyboardWorker.cs;..\src\PresetKeys.cs;LegacyMainForm.cs" />
+    <Compile Include="..\src\FluentUi.cs;..\src\MacroEditor.cs;..\src\Native.cs;..\src\KeyboardWorker.cs;..\src\PresetKeys.cs;..\src\MainForm*.cs;..\src\SettingsForm.cs" />
     <EmbeddedResource Include="..\examples\baauto-keys.json" LogicalName="KeyHold.PresetKeys" />
     <EmbeddedResource Include="..\assets\KeyHold.ico" LogicalName="KeyHold.AppIcon" />
     <None Include="..\.build\rust-target\x86_64-pc-windows-gnu\release\keyhold_worker.dll"

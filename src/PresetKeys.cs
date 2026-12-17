@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -28,19 +30,19 @@ internal static class PresetChord
     {
         ArgumentException Invalid() => new(L.F("无效或保留的预设按键：{0}", value));
         if (string.IsNullOrWhiteSpace(value)) throw Invalid();
-        bool exact = value.StartsWith('=');
-        var parts = (exact ? value[1..] : value).Split('+', StringSplitOptions.TrimEntries);
+        bool exact = value.StartsWith("=", StringComparison.Ordinal);
+        var parts = (exact ? value.Substring(1) : value).Split('+').Select(p => p.Trim()).ToArray();
         int mask = 0;
-        foreach (string part in parts[..^1])
+        foreach (string part in parts.Take(parts.Length - 1))
         {
             int i = Array.FindIndex(Modifiers, m => m.Equals(part, StringComparison.OrdinalIgnoreCase));
             if (i < 0 || (mask & (1 << i)) != 0) throw Invalid();
             mask |= 1 << i;
         }
-        string key = parts[^1];
+        string key = parts[parts.Length - 1];
         if (!Names.TryGetValue(key, out int vk) &&
             !(key.StartsWith("VK", StringComparison.OrdinalIgnoreCase) && key.Length == 4 &&
-              int.TryParse(key[2..], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out vk)))
+              int.TryParse(key.Substring(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out vk)))
             throw Invalid();
         if (vk is 0 or 1 or 3 or 7 or 16 or 17 or 18 or 91 or 92 or 117 or 119 or 123 or >= 160 and <= 165)
             throw Invalid();
@@ -105,7 +107,7 @@ internal sealed class PresetKeys
         "pause" => L.T("普通暂停"), "frame_fast" => L.T("卡帧暂停（快）"),
         "frame_slow" => L.T("卡帧暂停（慢）"), "auto" => "AUTO", "speed" => L.T("加速"),
         "click_spam" => L.T("鼠标连点"),
-        _ => L.T(role.StartsWith("skill_") ? "技能" : role.StartsWith("spam_") ? "技能连点" : "暂停开牌") + " " + role[^1]
+        _ => L.T(role.StartsWith("skill_") ? "技能" : role.StartsWith("spam_") ? "技能连点" : "暂停开牌") + " " + role[role.Length - 1]
     };
 
     internal static Macro ActionFor(string role)
@@ -122,7 +124,7 @@ internal sealed class PresetKeys
             _ => throw new ArgumentException(role)
         };
         if (BattleSettings.UsesSkill(macro.Technique))
-            macro.SkillKey = role switch { "auto" => "A", "speed" => "S", _ => role[^1].ToString() };
+            macro.SkillKey = role switch { "auto" => "A", "speed" => "S", _ => role[role.Length - 1].ToString() };
         return macro;
     }
 
@@ -224,6 +226,9 @@ internal sealed class PresetKeys
         return keys;
     }
 
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool MoveFileEx(string source, string destination, int flags);
+
     internal void Save(string path, BattleSettings timing = null)
     {
         var data = Copy();
@@ -235,7 +240,7 @@ internal sealed class PresetKeys
         try
         {
             File.WriteAllText(temp, JsonSerializer.Serialize(data, Options));
-            File.Move(temp, path, true);
+            if (!MoveFileEx(temp, path, 1 /* MOVEFILE_REPLACE_EXISTING */)) throw new Win32Exception();
         }
         finally { if (File.Exists(temp)) File.Delete(temp); }
     }

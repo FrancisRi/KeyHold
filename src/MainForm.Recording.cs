@@ -1,0 +1,142 @@
+using System;
+using System.Drawing;
+using System.Linq;
+using System.Windows.Forms;
+
+namespace KeyHoldMacro;
+
+internal sealed partial class MainForm
+{
+    private sealed class Candidate
+    {
+        internal int Number;
+        internal Point Point;
+        public override string ToString() => $"#{Number}   ({Point.X}, {Point.Y})";
+    }
+
+    private readonly ComboBox candidates = new FluentComboBox
+    {
+        DropDownStyle = ComboBoxStyle.DropDownList, Width = 196, DropDownWidth = 255,
+        Margin = new Padding(4, 6, 4, 0), AccessibleName = L.T("候选点位"), Placeholder = L.T("候选点位")
+    };
+    private Button applyPoint, removePoint, recordRow;
+    private int nextCandidate, nextRequest;
+    private (int Request, int Row)? recording;
+    private (Candidate Item, int Row)? bindingPoint;
+
+    private void AddRecordingTools(FlowLayoutPanel tools)
+    {
+        Button record = CreateButton(L.T("＋ 录制"), (_, _) => BeginRecording(null), 94);
+        record.Margin = new Padding(18, 3, 3, 3);
+        tools.Controls.Add(record);
+        tools.Controls.Add(candidates);
+        applyPoint = CreateButton(L.T("带入本行"), (_, _) => ApplyCandidate(), 104);
+        removePoint = CreateButton(L.T("删除候选"), (_, _) => RemoveCandidate(), 96);
+        tools.Controls.Add(applyPoint);
+        tools.Controls.Add(removePoint);
+        recordRow = CreateButton(L.T("录到本行"), (_, _) => BeginRecording(SelectedRow()), 118);
+        grid.CurrentCellChanged += (_, _) => UpdatePointTools();
+        candidates.SelectedIndexChanged += (_, _) => UpdatePointTools();
+    }
+
+    private void UpdatePointTools()
+    {
+        if (loading || grid.CurrentCell == null) return;
+        bool hasPoint = candidates.SelectedItem is Candidate;
+        bool editable = !grid.CurrentRow.Cells["x"].ReadOnly;
+        recordRow.Enabled = editable;
+        applyPoint.Enabled = editable && hasPoint;
+        removePoint.Enabled = hasPoint;
+    }
+
+    private void BeginRecording(int? row)
+    {
+        grid.EndEdit();
+        pendingPointRow = null;
+        // Request zero is shared with the global shortcut. Only an explicit
+        // row request may overwrite coordinates, even if the selection moves.
+        int request = row.HasValue ? ++nextRequest : 0;
+        recording = row.HasValue ? (request, row.Value) : null;
+        try { worker?.RecordPoint(request); }
+        catch (Exception ex) { recording = null; Error(ex.Message); }
+    }
+
+    private void ReceiveRecording(WorkerEvent e)
+    {
+        var point = new Point(e.X, e.Y);
+        if (e.StartVersion != 0)
+        {
+            if (recording is not { } target || e.StartVersion != target.Request) return;
+            recording = null;
+            if (!settingsOpen && editing == null && Enabled && !grid.Rows[target.Row].Cells["x"].ReadOnly)
+            {
+                FillPoint(target.Row, point);
+                status.Text = picked.Text;
+                return;
+            }
+        }
+        var item = new Candidate { Number = ++nextCandidate, Point = point };
+        candidates.SelectedIndex = candidates.Items.Add(item);
+        status.Text = L.F("已录制 {0}。选择坐标行后点“带入本行”。", item);
+        if (!previewOnly) tray.ShowBalloonTip(1500, L.T("候选点位"), status.Text, ToolTipIcon.Info);
+    }
+
+    private void RemoveCandidate()
+    {
+        int index = candidates.SelectedIndex;
+        if (index < 0) return;
+        candidates.Items.RemoveAt(index);
+        candidates.SelectedIndex = Math.Min(index, candidates.Items.Count - 1);
+        UpdatePointTools();
+    }
+
+    private void ApplyCandidate()
+    {
+        if (candidates.SelectedItem is not Candidate item || !grid.EndEdit()) return;
+        var row = grid.CurrentRow;
+        if (row == null || row.Cells["x"].ReadOnly) return;
+        if (string.IsNullOrEmpty(row.Cells["key"].Value as string))
+        {
+            // Stage both changes. A cancelled or conflicting binding leaves
+            // the profile untouched and the candidate available for retry.
+            bindingPoint = (item, row.Index);
+            try { worker?.CaptureKey(true); }
+            catch (Exception ex) { bindingPoint = null; Error(ex.Message); }
+            return;
+        }
+        FillPoint(row.Index, item.Point);
+        RemoveCandidate();
+        status.Text = picked.Text;
+    }
+
+    private void FinishPointBinding(int vk)
+    {
+        if (bindingPoint is not { } pending) return;
+        bindingPoint = null;
+        SetRunning(false);
+        var row = grid.Rows[pending.Row];
+        string key = KeyCatalog.Keys.FirstOrDefault(pair => pair.Value == vk).Key;
+        if (key == null || row.Cells["x"].ReadOnly || !candidates.Items.Contains(pending.Item) ||
+            !string.IsNullOrEmpty(row.Cells["key"].Value as string)) return;
+        if (occupied.Contains(vk) || grid.Rows.Cast<DataGridViewRow>().Any(r => Equals(r.Cells["key"].Value, key)))
+        {
+            status.Text = L.F("按键 {0} 已被占用。候选点已保留，请换键重试。", key);
+            return;
+        }
+        row.Cells["key"].Value = key;
+        row.Cells["enabled"].Value = true;
+        FillPoint(row.Index, pending.Item.Point);
+        candidates.SelectedItem = pending.Item;
+        RemoveCandidate();
+        status.Text = picked.Text;
+    }
+
+    private void FillPoint(int index, Point point)
+    {
+        grid.EndEdit();
+        grid.Rows[index].Cells["x"].Value = point.X;
+        grid.Rows[index].Cells["y"].Value = point.Y;
+        picked.Text = L.F("第 {0} 行已取点：({1}, {2})", index + 1, point.X, point.Y);
+        Changed(this, EventArgs.Empty);
+    }
+}

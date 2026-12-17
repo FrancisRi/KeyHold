@@ -284,6 +284,7 @@ namespace KeyHoldMacro
 
     internal sealed class FluentComboBox : ComboBox
     {
+        internal string Placeholder { get; set; }
         public FluentComboBox()
         {
             FluentComboSupport.Attach(this); ItemHeight = 26;
@@ -301,7 +302,9 @@ namespace KeyHoldMacro
                 using (Brush fill = new SolidBrush(p.Surface)) g.FillPath(fill, path);
                 using (Pen pen = new Pen(combo.Focused ? p.Accent : p.Stroke)) g.DrawPath(pen, path);
             }
-            TextRenderer.DrawText(g, combo.Text, combo.Font, new Rectangle(10, 0, Math.Max(0, width - 40), height), combo.Enabled ? p.Text : p.Muted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            string placeholder = (combo as FluentComboBox)?.Placeholder;
+            bool empty = combo.Text.Length == 0 && placeholder != null;
+            TextRenderer.DrawText(g, empty ? placeholder : combo.Text, combo.Font, new Rectangle(10, 0, Math.Max(0, width - 40), height), combo.Enabled && !empty ? p.Text : p.Muted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             using (Pen pen = new Pen(p.Muted, 1.4F))
             {
                 float x = width - 17, y = height / 2F;
@@ -632,7 +635,7 @@ namespace KeyHoldMacro
                 {
                     FluentPalette comboPalette = PaletteFor(grid); e.PaintBackground(e.ClipBounds, true);
                     Rectangle text = e.CellBounds; text.Inflate(-8, 0); text.Width -= 18;
-                    TextRenderer.DrawText(e.Graphics, Convert.ToString(e.FormattedValue), grid.Font, text, grid.Enabled ? comboPalette.Text : comboPalette.Muted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                    TextRenderer.DrawText(e.Graphics, Convert.ToString(e.FormattedValue), grid.Font, text, grid.Enabled ? e.CellStyle.ForeColor : comboPalette.Muted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
                     DataGridViewComboBoxCell cell = grid.Rows[e.RowIndex].Cells[e.ColumnIndex] as DataGridViewComboBoxCell;
                     if (cell != null && !cell.ReadOnly && cell.DisplayStyle != DataGridViewComboBoxDisplayStyle.Nothing)
                     {
