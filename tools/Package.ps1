@@ -7,7 +7,7 @@ $out = Join-Path $project "dist\desktop-$id"
 New-Item -ItemType Directory -Path $stage, $out | Out-Null
 & (Join-Path $PSScriptRoot 'Build.ps1') -OutputDirectory $stage
 
-foreach ($item in 'LICENSE', 'README.md', 'README.en.md', 'CHANGELOG.md', '使用说明.md') {
+foreach ($item in 'LICENSE', 'README.md', 'README.en.md', 'CHANGELOG.md', '使用说明.md', 'KeyHold 功能与使用指南.html') {
     Copy-Item -LiteralPath (Join-Path $project $item) -Destination $stage -Recurse
 }
 $examples = New-Item -ItemType Directory -Path (Join-Path $stage 'examples')
@@ -31,7 +31,7 @@ foreach ($entry in $assets.libraries.PSObject.Properties) {
         Copy-Item -LiteralPath $path -Destination $license.FullName
     }
 }
-foreach ($file in 'KeyHold.exe','KeyHold.exe.config','keyhold_worker.dll','System.Text.Json.dll') {
+foreach ($file in 'KeyHold.exe','KeyHold.exe.config','keyhold_worker.dll','System.Text.Json.dll','KeyHold 功能与使用指南.html') {
     if (!(Test-Path -LiteralPath (Join-Path $stage $file))) { throw "Missing file: $file" }
 }
 $size = (Get-ChildItem -LiteralPath $stage -Recurse -File | Measure-Object Length -Sum).Sum

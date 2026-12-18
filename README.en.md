@@ -1,6 +1,8 @@
 # KeyHold
 
-[简体中文](README.md) · English
+[简体中文](README.md) · English · [Offline guide in Chinese](KeyHold%20功能与使用指南.html)
+
+After extracting the portable ZIP, open **KeyHold 功能与使用指南.html** next to `KeyHold.exe` in a browser to view the key map, examples and timing calculator offline.
 
 A background keyboard and mouse macro tool for **Windows 11**. Map a single key to a screen coordinate: pressing it moves the cursor and holds the left mouse button; releasing it releases the button. Add before-actions and after-actions to customize each key.
 
