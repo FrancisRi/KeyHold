@@ -120,4 +120,4 @@ docs/screenshots/ 界面预览
 
 ## 许可证
 
-[MIT License](LICENSE)，Copyright (c) 2026 FrancisRi。
+[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)，Copyright (c) 2026 FrancisRi。

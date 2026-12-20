@@ -99,4 +99,4 @@ See the [Chinese usage guide](使用说明.md) for the detailed verification his
 
 ## License
 
-[MIT License](LICENSE), copyright © 2026 FrancisRi.
+[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE), copyright © 2026 FrancisRi.
