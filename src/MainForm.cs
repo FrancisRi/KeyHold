@@ -158,7 +158,7 @@ namespace KeyHoldMacro
             title.Font = FluentUi.Font(21F, FontStyle.Bold);
             title.Anchor = AnchorStyles.Left;
             heading.Controls.Add(title, 0, 0);
-            var shortcuts = FluentUi.Text(L.T("F6 取点   ·   F8 启停   ·   F12 急停"), 9F, true);
+            var shortcuts = FluentUi.Text(L.T("F6 记录候选点   ·   F8 启停   ·   F12 急停"), 9F, true);
             shortcuts.Anchor = AnchorStyles.Left;
             shortcuts.Margin = new Padding(20, 0, 0, 0);
             heading.Controls.Add(shortcuts, 1, 0);
@@ -240,12 +240,13 @@ namespace KeyHoldMacro
             var mode = new DataGridViewComboBoxColumn { Name = "mode", HeaderText = L.T("功能"), MinimumWidth = 158, FillWeight = 152, FlatStyle = FlatStyle.Flat };
             foreach (var item in ModeNames) mode.Items.Add(item);
             grid.Columns.Add(mode);
-            var skill = new DataGridViewComboBoxColumn { Name = "skill", HeaderText = L.T("选牌键"), FillWeight = 90, FlatStyle = FlatStyle.Flat };
+            var skill = new DataGridViewComboBoxColumn { Name = "skill", HeaderText = L.T("选牌键"), MinimumWidth = 98, FillWeight = 90, FlatStyle = FlatStyle.Flat };
             foreach (string k in KeyCatalog.Keys.Keys) skill.Items.Add(k);
             grid.Columns.Add(skill);
-            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "x", HeaderText = L.T("屏幕 X"), FillWeight = 80 });
-            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "y", HeaderText = L.T("屏幕 Y"), FillWeight = 80 });
-            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "label", HeaderText = L.T("备注"), FillWeight = 148 });
+            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "x", HeaderText = "X", ToolTipText = L.T("屏幕 X"), FillWeight = 80 });
+            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "y", HeaderText = "Y", ToolTipText = L.T("屏幕 Y"), FillWeight = 80 });
+            grid.Columns.Add(new DataGridViewButtonColumn { Name = "candidate", HeaderText = L.T("候选点位"), MinimumWidth = 120, FillWeight = 110 });
+            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "label", HeaderText = L.T("备注"), FillWeight = 118 });
             grid.Columns.Add(new DataGridViewButtonColumn { Name = "custom", HeaderText = L.T("设置"), FillWeight = 105 });
             foreach (DataGridViewColumn column in grid.Columns) column.SortMode = DataGridViewColumnSortMode.NotSortable;
             grid.Rows.Add(15);
@@ -263,7 +264,11 @@ namespace KeyHoldMacro
                     e.CellStyle.ForeColor = e.CellStyle.SelectionForeColor = Palette.Danger;
             };
             grid.CellContentClick += delegate(object sender, DataGridViewCellEventArgs e)
-            { if (e.RowIndex >= 0 && e.ColumnIndex == grid.Columns["custom"].Index) EditMacro(e.RowIndex); };
+            {
+                if (e.RowIndex < 0) return;
+                if (e.ColumnIndex == grid.Columns["custom"].Index) EditMacro(e.RowIndex);
+                else if (e.ColumnIndex == grid.Columns["candidate"].Index) ShowCandidateMenu(grid.Rows[e.RowIndex]);
+            };
             grid.CellValueChanged += Changed;
             grid.CurrentCellDirtyStateChanged += delegate { if (grid.IsCurrentCellDirty) grid.CommitEdit(DataGridViewDataErrorContexts.Commit); };
             grid.DataError += delegate(object sender, DataGridViewDataErrorEventArgs e) { e.ThrowException = false; status.Text = L.T("表格值无效，请重新输入。"); };
@@ -271,11 +276,6 @@ namespace KeyHoldMacro
 
             p = Flow();
             p.Controls.Add(CreateButton(L.T("录入选中行按键"), delegate { captureRow = SelectedRow(); worker.CaptureKey(); }, 152));
-            p.Controls.Add(CreateButton(L.T("准备取点（F6）"), delegate
-            {
-                pendingPointRow = SelectedRow(); worker.Stop(WorkerReason.PreparePoint);
-                picked.Text = L.F("待取点：第 {0} 行；切换到目标应用后按 F6。", pendingPointRow + 1);
-            }, 148));
             p.Controls.Add(recordRow);
             p.Controls.Add(CreateButton(L.T("编辑选中功能"), delegate { EditMacro(SelectedRow()); }, 168));
             p.Controls.Add(CreateButton(L.T("清空选中行"), delegate
@@ -423,7 +423,7 @@ namespace KeyHoldMacro
                 CancelCountdown(); SetRunning(false); status.Text = e.Text;
                 if (e.Reason != WorkerReason.KeyCapture) presetEditor?.EndCapture();
                 if (e.Reason is WorkerReason.F12 or WorkerReason.PresetStop or WorkerReason.CaptureCancelled)
-                { actionPoint = null; pendingPointRow = null; }
+                    actionPoint = null;
                 if (e.Reason == WorkerReason.CancelCountdown) return;
                 if (e.Reason == WorkerReason.PointBinding && bindingPoint != null)
                     settings.Enabled = language.Enabled = start.Enabled = false;
@@ -431,7 +431,6 @@ namespace KeyHoldMacro
                 if (e.Reason != WorkerReason.Point && e.Reason != WorkerReason.RecordReady) recording = null;
                 if (e.Reason == WorkerReason.RecordReady)
                 {
-                    pendingPointRow = null;
                     runState.Text = L.T("●  录制中");
                     picked.Text = "";
                 }
@@ -441,7 +440,7 @@ namespace KeyHoldMacro
             else if (e.Kind == "preset") presetEditor?.Receive(e.Key, e.X);
             else if (e.Kind == "error")
             {
-                recording = null; bindingPoint = null; pendingPointRow = null;
+                recording = null; bindingPoint = null;
                 presetEditor?.EndCapture();
                 feedback.Clear(); actionPoint = null; CancelCountdown(); SetRunning(false);
                 warning = e.Text; Error(warning, false);
@@ -454,10 +453,9 @@ namespace KeyHoldMacro
                     receive(e.X, e.Y); SetRunning(false); return;
                 }
                 if (settingsOpen || editing != null || !Enabled) return;
-                SetRunning(false); int row = pendingPointRow ?? SelectedRow();
-                pendingPointRow = null;
-                FillPoint(row, new Point(e.X, e.Y));
-                if (!previewOnly) tray.ShowBalloonTip(1500, L.T("已读取鼠标坐标"), picked.Text, ToolTipIcon.Info);
+                recording = null;
+                SetRunning(false);
+                AddCandidate(new Point(e.X, e.Y));
             }
             else if (e.Kind == "key")
             {
@@ -504,7 +502,7 @@ namespace KeyHoldMacro
         { EmergencyStop(true); }
         private void EmergencyStop(bool confirm)
         {
-            recording = null; bindingPoint = null; actionPoint = null; pendingPointRow = null;
+            recording = null; bindingPoint = null; actionPoint = null;
             CancelCountdown(); if (worker != null) worker.Stop(WorkerReason.Requested, confirm);
         }
         private void ChangeSound()
@@ -604,7 +602,7 @@ namespace KeyHoldMacro
             {
                 name.Text = p.Name; suppress.Checked = p.SuppressKeys; pauseFocus.Checked = p.PauseOnFocusLoss;
                 battle = p.Battle?.Copy() ?? presets.DefaultTiming();
-                timingConfirmed = false; pendingPointRow = null; recording = null; bindingPoint = null; picked.Text = "";
+                timingConfirmed = false; recording = null; bindingPoint = null; picked.Text = "";
                 usePresets.Checked = !p.DisablePresets;
                 for (int i = 0; i < 15; i++) LoadRow(i, i < p.Macros.Count ? p.Macros[i] : null);
                 RefreshSummary();

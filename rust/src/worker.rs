@@ -171,8 +171,7 @@ enum Capture {
     Key,
     Preset,
     BindPoint,
-    // Zero target allows a recording started from KeyHold's toolbar.
-    Point { target: isize, request: i32 },
+    Point { request: i32 },
 }
 
 pub(crate) struct Worker<P> {
@@ -370,9 +369,7 @@ impl<P: Platform> Worker<P> {
                 Ok(())
             }
             Command::CapturePreset => self.begin_capture(Capture::Preset),
-            Command::RecordPoint(request) => {
-                self.begin_capture(Capture::Point { target: 0, request })
-            }
+            Command::RecordPoint(request) => self.begin_capture(Capture::Point { request }),
             Command::BindPoint => self.begin_capture(Capture::BindPoint),
             Command::CaptureKey => self.begin_capture(Capture::Key),
         };
@@ -479,19 +476,18 @@ impl<P: Platform> Worker<P> {
             return std::mem::take(&mut self.record_swallowed);
         }
         self.expire_capture();
-        let Some(Capture::Point { target, request }) = self.capture else {
+        let Some(Capture::Point { request }) = self.capture else {
             return false;
         };
         self.record_swallowed = true;
         let current = self.platform.foreground();
         // A hook sees the click before Windows changes the foreground window.
-        // From the UI, allow a direct click on an external window. A shortcut
-        // started in another app is restricted to that foreground window.
+        // Only the toolbar requests a click. Allow a direct click on an
+        // external window while KeyHold still owns the foreground.
         let hit = self.platform.window_at(point);
         if hit == 0
             || self.platform.own_window(hit)
             || current == 0
-            || (target != 0 && current != target)
             || (hit != current && !self.platform.own_window(current))
         {
             if let Err(err) = self.stop(Reason::CaptureCancelled as i32, false) {
@@ -561,20 +557,15 @@ impl<P: Platform> Worker<P> {
         } else if first && (stop || record || cancel) {
             self.control_swallowed[key] = true;
             self.engine.mark_down(key);
-            self.shared.invalidate();
             block = true;
             if stop {
+                self.shared.invalidate();
                 self.stop(Reason::PresetStop as i32, true)
-            } else if recording || cancel {
+            } else if cancel {
+                self.shared.invalidate();
                 self.stop(Reason::CaptureCancelled as i32, false)
             } else {
-                let foreground = self.platform.foreground();
-                let target = if self.platform.own_window(foreground) {
-                    0
-                } else {
-                    foreground
-                };
-                self.begin_capture(Capture::Point { target, request: 0 })
+                self.capture_cursor()
             }
         } else if matches!(self.capture, Some(Capture::Key | Capture::BindPoint))
             && first
@@ -629,19 +620,23 @@ impl<P: Platform> Worker<P> {
                 self.shared.invalidate();
                 self.stop(Reason::F12 as i32, true)
             }
-            _ => {
-                self.shared.invalidate();
-                self.engine.stop(&mut self.platform)?;
-                let (x, y) = self.platform.cursor()?;
-                self.shared.push(Event {
-                    kind: POINT,
-                    x,
-                    y,
-                    ..Event::default()
-                });
-                self.stop(Reason::Point as i32, false)
-            }
+            _ => self.capture_cursor(),
         }
+    }
+
+    // F6 and the configurable record shortcut sample immediately. Report
+    // pause first so the UI keeps the point confirmation as its final status.
+    fn capture_cursor(&mut self) -> Result<()> {
+        self.shared.invalidate();
+        self.stop(Reason::Point as i32, false)?;
+        let (x, y) = self.platform.cursor()?;
+        self.shared.push(Event {
+            kind: POINT,
+            x,
+            y,
+            ..Event::default()
+        });
+        Ok(())
     }
 
     pub fn shutdown(&mut self) {

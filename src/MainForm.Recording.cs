@@ -30,8 +30,16 @@ internal sealed partial class MainForm
         record.Margin = new Padding(18, 3, 3, 3);
         tools.Controls.Add(record);
         tools.Controls.Add(candidates);
-        applyPoint = CreateButton(L.T("带入本行"), (_, _) => ApplyCandidate(), 104);
-        removePoint = CreateButton(L.T("删除候选"), (_, _) => RemoveCandidate(), 96);
+        applyPoint = CreateButton(L.T("带入本行"), (_, _) =>
+        {
+            if (candidates.SelectedItem is Candidate item) ApplyCandidate(grid.CurrentRow, item);
+        }, 104);
+        removePoint = CreateButton(L.T("删除候选"), (_, _) =>
+        {
+            RemoveCandidate();
+            picked.Text = "";
+            status.Text = L.F("剩余候选点：{0}", candidates.Items.Count);
+        }, 96);
         tools.Controls.Add(applyPoint);
         tools.Controls.Add(removePoint);
         recordRow = CreateButton(L.T("录到本行"), (_, _) => BeginRecording(SelectedRow()), 118);
@@ -52,9 +60,7 @@ internal sealed partial class MainForm
     private void BeginRecording(int? row)
     {
         grid.EndEdit();
-        pendingPointRow = null;
-        // Request zero is shared with the global shortcut. Only an explicit
-        // row request may overwrite coordinates, even if the selection moves.
+        // Only an explicit row request may overwrite coordinates.
         int request = row.HasValue ? ++nextRequest : 0;
         recording = row.HasValue ? (request, row.Value) : null;
         try { worker?.RecordPoint(request); }
@@ -75,10 +81,38 @@ internal sealed partial class MainForm
                 return;
             }
         }
+        AddCandidate(point);
+    }
+
+    private void AddCandidate(Point point)
+    {
         var item = new Candidate { Number = ++nextCandidate, Point = point };
         candidates.SelectedIndex = candidates.Items.Add(item);
-        status.Text = L.F("已录制 {0}。选择坐标行后点“带入本行”。", item);
+        picked.Text = L.F("已记录候选点 {0}", item);
+        status.Text = L.F("已录制 {0}。在宏列表的“候选点位”列选择导入。", item);
         if (!previewOnly) tray.ShowBalloonTip(1500, L.T("候选点位"), status.Text, ToolTipIcon.Info);
+    }
+
+    private void ShowCandidateMenu(DataGridViewRow row)
+    {
+        if (row.Cells["x"].ReadOnly || !grid.EndEdit()) return;
+        if (candidates.Items.Count == 0)
+        {
+            status.Text = L.T("请先将鼠标移到目标位置，按 F6 记录候选点。");
+            return;
+        }
+        var menu = CreateCandidateMenu(row);
+        menu.Closed += (_, _) => BeginInvoke(new Action(menu.Dispose));
+        var bounds = grid.GetCellDisplayRectangle(grid.Columns["candidate"].Index, row.Index, true);
+        menu.Show(grid, new Point(bounds.Left, bounds.Bottom));
+    }
+
+    private ContextMenuStrip CreateCandidateMenu(DataGridViewRow row)
+    {
+        var menu = new ContextMenuStrip { ShowImageMargin = false, Font = grid.Font };
+        foreach (Candidate item in candidates.Items)
+            menu.Items.Add(item.ToString(), null, (_, _) => ApplyCandidate(row, item));
+        return menu;
     }
 
     private void RemoveCandidate()
@@ -90,11 +124,16 @@ internal sealed partial class MainForm
         UpdatePointTools();
     }
 
-    private void ApplyCandidate()
+    private void ApplyCandidate(DataGridViewRow row, Candidate item)
     {
-        if (candidates.SelectedItem is not Candidate item || !grid.EndEdit()) return;
-        var row = grid.CurrentRow;
-        if (row == null || row.Cells["x"].ReadOnly) return;
+        if (!grid.Enabled || bindingPoint != null || row == null || row.Cells["x"].ReadOnly ||
+            !candidates.Items.Contains(item) || !grid.EndEdit()) return;
+        if (countdownTimer.Enabled)
+        {
+            CancelCountdown();
+            worker?.Stop(WorkerReason.CancelCountdown);
+        }
+        candidates.SelectedItem = item;
         if (string.IsNullOrEmpty(row.Cells["key"].Value as string))
         {
             // Stage both changes. A cancelled or conflicting binding leaves

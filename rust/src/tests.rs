@@ -378,7 +378,7 @@ fn event_notifications_coalesce_and_rearm_after_the_queue_drains() {
         true
     }));
     let batch = events(&w);
-    assert_eq!((batch[0].kind, batch[1].kind), (POINT, STOPPED));
+    assert_eq!((batch[0].kind, batch[1].kind), (STOPPED, POINT));
 }
 
 #[test]
@@ -473,7 +473,7 @@ fn paused_worker_has_no_deadline_and_enabled_worker_still_checks_focus() {
     press(&mut w, 0x75);
     press(&mut w, 0x7b);
     let paused = events(&w);
-    assert_eq!((paused[0].kind, paused[2].cue), (POINT, 3));
+    assert_eq!((paused[1].kind, paused[2].cue), (POINT, 3));
     assert_eq!(w.service(), None);
 }
 
@@ -544,10 +544,10 @@ fn f6_and_key_capture_are_paused_and_keep_pairs() {
     let captured = events(&w);
     assert_eq!(
         (
-            captured[0].kind,
-            captured[0].x,
-            captured[0].y,
-            captured[1].cue
+            captured[1].kind,
+            captured[1].x,
+            captured[1].y,
+            captured[0].cue
         ),
         (POINT, -100, 75, 2)
     );
@@ -840,9 +840,7 @@ fn record_consumes_only_one_physical_click_and_can_be_cancelled() {
     let mut w = worker();
     assert!(!w.mouse_button(1, true, (0, 0)));
     assert!(!w.mouse_button(1, false, (0, 0)));
-    w.key(162, true);
-    press(&mut w, 121);
-    w.key(162, false);
+    w.command(Command::RecordPoint(0));
     assert_eq!(events(&w)[0].reason, Reason::RecordReady as i32);
     assert!(w.mouse_button(1, true, (-72, 85)));
     assert!(w.mouse_button(1, false, (0, 0)));
@@ -853,15 +851,14 @@ fn record_consumes_only_one_physical_click_and_can_be_cancelled() {
     );
     assert!(!w.mouse_button(1, true, (0, 0)));
     assert!(!w.mouse_button(1, false, (0, 0)));
-    w.command(Command::Shortcuts(0x178, 70));
-    press(&mut w, 70);
+    w.command(Command::RecordPoint(0));
     press(&mut w, 0x7b);
     assert!(!w.mouse_button(1, true, (0, 0)));
     assert!(w.platform.events.is_empty());
 }
 
 #[test]
-fn recording_releases_hold_and_does_not_restart_after_cancel() {
+fn record_shortcut_releases_hold_and_never_arms_a_mouse_click() {
     let mut w = worker();
     enable(&mut w, simple());
     assert!(w.key(69, true));
@@ -874,11 +871,40 @@ fn recording_releases_hold_and_does_not_restart_after_cancel() {
     press(&mut w, 121);
     w.key(162, false);
     let log = events(&w);
-    assert_eq!((log[0].reason, log[0].cue), (Reason::RecordReady as i32, 2));
-    assert_eq!(log[1].reason, Reason::CaptureCancelled as i32);
+    assert_eq!((log[0].reason, log[0].cue), (Reason::Point as i32, 2));
+    assert_eq!((log[1].kind, log[3].kind), (POINT, POINT));
     assert!(!w.mouse_button(1, true, (10, 50)));
     assert!(!w.key(69, true));
     assert_eq!(w.platform.events.len(), 2);
+}
+
+#[test]
+fn f6_and_record_alias_sample_once_per_press_without_stealing_clicks() {
+    let mut w = worker();
+    w.command(Command::Shortcuts(0x178, 70));
+    for key in [0x75, 70] {
+        w.command(Command::RecordPoint(3));
+        events(&w);
+        w.platform.cursor = Some((-42, 80));
+        assert!(w.key(key, true));
+        w.platform.cursor = Some((44, 91));
+        assert!(w.key(key, true));
+        assert!(w.key(key, false));
+        press(&mut w, key);
+        let log = events(&w);
+        assert_eq!(log.len(), 4);
+        assert_eq!((log[1].kind, log[1].x, log[1].y), (POINT, -42, 80));
+        assert_eq!((log[3].kind, log[3].x, log[3].y), (POINT, 44, 91));
+        assert_eq!(w.service(), None);
+        assert!(!w.mouse_button(1, true, (0, 0)));
+        assert!(!w.mouse_button(1, false, (0, 0)));
+    }
+    w.command(Command::Shortcuts(0x178, 0));
+    assert!(!w.key(70, true));
+    assert!(!w.key(70, false));
+    press(&mut w, 0x75);
+    assert_eq!(events(&w)[1].kind, POINT);
+    assert!(w.platform.events.is_empty());
 }
 
 #[test]
@@ -968,15 +994,15 @@ fn preset_capture_expires_and_rejects_a_changed_target() {
     assert_eq!(w.service(), None);
     assert!(!w.key(69, true));
     assert!(!w.key(69, false));
-    w.key(162, true);
-    press(&mut w, 121);
-    w.platform.foreground = 43;
+    w.command(Command::RecordPoint(0));
+    w.platform.hit = Some(43);
     assert!(w.mouse_button(1, true, (10, 50)));
     assert!(w.mouse_button(1, false, (10, 50)));
-    press(&mut w, 121);
+    w.command(Command::RecordPoint(0));
     press(&mut w, 27);
     assert!(!w.mouse_button(1, true, (0, 0)));
     w.command(Command::CapturePreset);
+    w.key(162, true);
     press(&mut w, 120);
     let log = events(&w);
     assert!(log.iter().all(|e| e.kind == STOPPED));

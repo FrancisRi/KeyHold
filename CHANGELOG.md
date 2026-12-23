@@ -1,14 +1,14 @@
 # 更新记录
 
-## 未发布
+## 0.6.0 — 2026-12-15 发布，2026-12-23 更新
 
-- 自本次提交起，KeyHold 的原创代码和文档改用 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)。已发布版本和第三方组件保留原许可。
+**F6 快速取点**　把光标移到目标位置，按一次 F6 记录一个候选点，无需鼠标点击。可连续记录多个位置。Ctrl+F10 是可改键的备用快捷键。手牌校准和个性化动作取点仍直接回填。
 
-## 0.6.0 — 2026-12-15 发布，2026-12-17 更新
+**直接在宏列表导入**　在目标行的「候选点位」列点「导入 ▾」，按编号和坐标选点。空行会提示绑定按键，已有按键的行只更新坐标。仍可用「＋ 录制」和「录到本行」单击取点。
 
-**12 月 17 日更新**　请重新下载同名 ZIP，完整解压到新目录。新版改用 WinForms 和系统的 .NET Framework 4.8，压缩包从约 126.5 MB 缩小到约 1.7 MB，解压后约 3.7 MB。保留原配置和语言、声音偏好。请勿混用旧版 DLL。
+**离线指南**　请重新下载同名 ZIP 并完整解压到新目录。双击 `KeyHold 功能与使用指南.html`，第 5 节提供取点步骤及新版截图。轻量版使用 WinForms 和系统的 .NET Framework 4.8，保留原配置和语言、声音偏好。
 
-**录制取点**　在游戏内按 Ctrl+F10，或点「＋ 录制」，15 秒内单击目标位置。可以连续录多个候选，再选择其中一个点「带入本行」。空行会提示按触发键，已有绑定只更新坐标。Esc 或 F12 取消。若要直接更新一行，用「录到本行」或 F6。退出前请带入需要的候选并保存配置。
+**许可更新**　自提交 `603b9b6` 起，KeyHold 的原创代码和文档改用 [MIT + NO CLAUDE License (MITNC-1.0)](https://github.com/FrancisRi/KeyHold/blob/603b9b6454fb197ee9bd3731775bae8796f0deb6/LICENSE)。此前发布的文件和第三方组件保留原许可。
 
 **升级前请注意**　23 项 BAauto 预设默认启用，包括鼠标右键连点和侧键操作。与预设冲突的自定义行会标红并跳过，原数据保留。要沿用旧键位，请在按 F8 前取消「启用战斗预设」并保存当前配置，或在「预设按键」里单独改键。
 
@@ -18,7 +18,7 @@
 
 Windows 11 x64 用户请下载 `KeyHold-v0.6.0-win-x64.zip`，完整解压到新目录后运行 `KeyHold.exe`。程序默认暂停，沿用原配置目录。本版更新了 Rust 后台接口，请同时更新程序和 DLL。真实键鼠输入和独占全屏兼容性需在目标应用中验证。
 
-**December 17 update** · Download the ZIP again and extract it into a new directory. The lightweight WinForms build uses the system .NET Framework 4.8 and reduces the download from 126.5 MB to about 1.7 MB. Ctrl+F10 or **+ Record** now collects candidates. Click within 15 seconds, select a candidate and choose **Apply to row**. Use **Record to row** or F6 to update a row directly.
+**December 23 update** · Press F6 or Ctrl+F10 to record the cursor position without clicking. Choose **Import** in the target row’s **Candidates** column. Hand calibration and action capture still receive coordinates directly. The updated offline guide is included in the ZIP. This build includes the MITNC-1.0 license update from commit `603b9b6`.
 
 **English** · KeyHold v0.6.0 adds battle macros, three- and five-slot hand calibration, configurable timing and faster settings dialogs. All 23 BAauto presets are enabled by default, including right-click repeat and mouse side buttons. Conflicting custom rows are highlighted and skipped. To keep an older layout, clear **Enable battle presets** and save the profile before pressing F8. Ctrl+F9 stops macros and Ctrl+F10 records a point. Extract the complete Windows 11 x64 ZIP into a new folder and run `KeyHold.exe`. KeyHold starts paused.
 

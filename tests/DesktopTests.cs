@@ -26,6 +26,9 @@ internal static partial class UiTests
         var apply = Field<Button>(main, "applyPoint");
         var recordRow = Field<Button>(main, "recordRow");
         var remove = Field<Button>(main, "removePoint");
+        ContextMenuStrip MenuFor(int row) => (ContextMenuStrip)typeof(MainForm)
+            .GetMethod("CreateCandidateMenu", BindingFlags.NonPublic | BindingFlags.Instance)
+            .Invoke(main, new object[] { grid.Rows[row] });
         void Send(int kind, WorkerReason reason = WorkerReason.None, int x = 0, int y = 0, int key = 0, int ticket = 0)
         {
             var e = KeyboardWorker.Decode(new WorkerNativeEvent {
@@ -49,6 +52,8 @@ internal static partial class UiTests
         }
         grid.CurrentCell = grid.Rows[0].Cells["number"];
         Record(-135, 220);
+        Check(grid.CurrentRow.Cells["candidate"].ReadOnly && string.IsNullOrEmpty(grid.CurrentRow.Cells["candidate"].Value as string),
+            "non-coordinate row hides candidate import");
         Check(!apply.Enabled && !recordRow.Enabled && remove.Enabled, "non-coordinate row cannot import a point");
         Call(main, "LoadProfile", new Profile(), null);
         Children(main).OfType<Button>().Single(b => b.Text == L.T("＋ 录制")).PerformClick();
@@ -93,9 +98,32 @@ internal static partial class UiTests
         Record(123, 456);
         remove.PerformClick();
         Check(!apply.Enabled && !remove.Enabled && points.Items.Count == 0 && !Field<bool>(main, "dirty"), "remove last candidate");
+        Send(3, WorkerReason.Point);
         Send(5, x: 78, y: -99);
-        Check((int)grid.CurrentRow.Cells["x"].Value == 78 && (int)grid.CurrentRow.Cells["y"].Value == -99 &&
-            points.Items.Count == 0, "F6 still captures directly");
+        Send(3, WorkerReason.Point);
+        Send(5, x: -221, y: 302);
+        snapshot(main, "candidates");
+        Check(points.Items.Count == 2 && !Field<bool>(main, "dirty") && (int)grid.CurrentRow.Cells["x"].Value == 0,
+            "F6 collects successive candidates without overwriting the highlighted row");
+        using (var menu = MenuFor(2))
+        {
+            Check(menu.Items.Count == 2 && menu.Items[0].Text.Contains("78, -99"), "row menu includes all candidate coordinates");
+            menu.Items[0].PerformClick();
+        }
+        Send(3, WorkerReason.PointBinding);
+        Send(6, WorkerReason.PointBinding, key: 88);
+        var target = grid.Rows[2];
+        Check((int)target.Cells["x"].Value == 78 && (int)target.Cells["y"].Value == -99 &&
+            (string)target.Cells["key"].Value == "X" && points.Items.Count == 1, "inline menu imports chosen candidate into its own empty row");
+        using (var menu = MenuFor(2)) menu.Items[0].PerformClick();
+        Check((int)target.Cells["x"].Value == -221 && (string)target.Cells["key"].Value == "X" &&
+            points.Items.Count == 0, "inline menu updates an existing row without rebinding");
+        Point? action = null;
+        typeof(MainForm).GetField("actionPoint", BindingFlags.Instance | BindingFlags.NonPublic)
+            .SetValue(main, new Action<int, int>((x,y) => action = new Point(x,y)));
+        Send(3, WorkerReason.Point);
+        Send(5, x: 33, y: 44);
+        Check(action == new Point(33,44) && points.Items.Count == 0, "explicit action capture bypasses candidates");
         grid.CurrentCell = grid.Rows[0].Cells["number"];
     }
 

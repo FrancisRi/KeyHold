@@ -10,7 +10,7 @@ namespace KeyHoldMacro
     // Keep these numbers aligned with rust/src/worker.rs.
     internal enum WorkerReason
     {
-        None = 0, Requested = 1, PreparePoint = 2, CancelCountdown = 3, CloseEditor = 4,
+        None = 0, Requested = 1, CancelCountdown = 3, CloseEditor = 4,
         SessionChanged = 5, Suspend = 6, ActionPoint = 7, KeyCapture = 8, Focus = 9,
         F8 = 10, F12 = 11, Point = 12, RecordReady = 13, PresetStop = 14, CaptureCancelled = 15, PointBinding = 16, Empty = 20, NeedsRelease = 21, PhysicalKey = 22,
         Mouse = 23, Keyboard = 24, DisplayChanged = 25, OutsideDisplay = 26,
@@ -289,7 +289,6 @@ namespace KeyHoldMacro
             switch ((WorkerReason)e.Reason)
             {
                 case WorkerReason.Requested: return L.T("已停止并请求释放鼠标。");
-                case WorkerReason.PreparePoint: return L.T("移到目标应用，把鼠标放到目标位置，按 F6 取点。");
                 case WorkerReason.CancelCountdown: return L.T("已取消启用倒计时。");
                 case WorkerReason.CloseEditor: return L.T("请先关闭个性化设置窗口，再按 F8 启用。");
                 case WorkerReason.SessionChanged: return L.T("会话发生变化，已暂停。");

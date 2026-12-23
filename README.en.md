@@ -34,19 +34,19 @@ Download the [KeyHold v0.6.0 lightweight portable ZIP for Windows x64](https://g
 Requires Windows 11 x64. Extract the complete ZIP and run `KeyHold.exe` from that folder. The lightweight edition uses the system .NET Framework 4.8 or 4.8.1. Use a new directory so the old runtimes do not take up space.
 
 1. Review **Preset keys**. For custom macros, enter a profile name and choose an unused key.
-2. Select its row, position the cursor in the target application and press **F6** to capture the point.
+2. Position the cursor and press **F6** for each candidate. Click **Import** in the target row's **Candidates** column and select a point.
 3. Save the profile. Switch to the target application and press **F8** to start.
 4. Hold the macro key to hold the left mouse button at its coordinate. Release the key to release the button.
 5. Press **F12** for an emergency stop and release.
 
 | Hotkey | Action |
 | --- | --- |
-| Ctrl+F10 | Pause and record a candidate. Click the target within 15 seconds, select the candidate and click **Apply to row**. Press a trigger key for an empty row. |
-| F6 | Pause and capture the cursor coordinates into the selected row/action |
+| F6 | Pause and add a candidate without clicking. Explicit hand calibration and action capture still receive coordinates directly. |
+| Ctrl+F10 | Alternate shortcut for F6. Change or disable it in Preset keys. |
 | F8 | Start / pause |
 | F12 | Emergency stop and release |
 
-These three keys are reserved. Minimize the window to keep KeyHold in the tray; double-click the tray icon to reopen settings and pause macros.
+F6, F8 and F12 are reserved. If F6 still writes directly to a row, download v0.6.0 again and extract it into a new folder. Double-click the tray icon to reopen settings and pause macros.
 
 **+ Record** also starts capture. Each recording intercepts one left click. Press Esc or F12 to cancel. Candidates stay in the current window until applied or removed. Closing the app or switching languages clears them. **Record to row** updates the selected coordinate row directly. Save the profile to keep applied points.
 
@@ -81,7 +81,7 @@ rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
 
 The build publishes the WinForms app, JSON dependencies and Rust worker to `.build\desktop`. The first build restores packages from NuGet. Start the new app with `Start.cmd` or run `KeyHold.exe` in that directory. Keep the entire output folder together for portable use. Invoke `tools/Build.ps1` directly for an unattended build, or pass `-Test` for the suite. Run `tools/Package.ps1` to build a portable ZIP with a SHA-256 checksum.
 
-The default suites run **41 Rust tests** and **1,321 C# checks** (309 reference engine and profile/feedback checks, 32 reference worker checks, 980 production UI and bridge checks). The old C# engine and worker are test references only. Tests use fake input and audio; the DLL-loading check does not install a keyboard hook. UI checks need a Windows desktop. Existing version 1/2 JSON profiles remain compatible.
+The default suites run **42 Rust tests** and **1,323 C# checks** (309 reference engine and profile/feedback checks, 32 reference worker checks, 982 production UI and bridge checks). The old C# engine and worker are test references only. Tests use fake input and audio; the DLL-loading check does not install a keyboard hook. UI checks need a Windows desktop. Existing version 1/2 JSON profiles remain compatible.
 
 Run `tests/DesktopStartup.ps1` while the new configuration window is open and paused to check the paused state, live cursor coordinates and runtime modules.
 

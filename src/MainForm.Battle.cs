@@ -13,7 +13,6 @@ internal sealed partial class MainForm
     private readonly Label summary = new Label { Dock = DockStyle.Fill, AutoEllipsis = true };
     private BattleSettings battle;
     private bool timingConfirmed, settingsOpen;
-    private int? pendingPointRow;
     private HashSet<int> occupied = new();
 
     private readonly string[] ModeNames = Enum.GetValues(typeof(Technique)).Cast<Technique>().Select(t => L.T(t switch
@@ -42,7 +41,7 @@ internal sealed partial class MainForm
         var row = grid.Rows[i];
         row.Tag = macro?.Clone();
         row.SetValues(i + 1, macro?.Enabled ?? false, macro?.Key ?? "", ModeNames[(int)(macro?.Technique ?? Technique.Custom)],
-            macro?.SkillKey ?? "1", macro?.X ?? 0, macro?.Y ?? 0, macro?.Label ?? "");
+            macro?.SkillKey ?? "1", macro?.X ?? 0, macro?.Y ?? 0, null, macro?.Label ?? "");
         UpdateCustom(row);
     }
 
@@ -54,6 +53,8 @@ internal sealed partial class MainForm
         skill.ReadOnly = !BattleSettings.UsesSkill(mode);
         skill.DisplayStyle = skill.ReadOnly ? DataGridViewComboBoxDisplayStyle.Nothing : DataGridViewComboBoxDisplayStyle.DropDownButton;
         row.Cells["x"].ReadOnly = row.Cells["y"].ReadOnly = !point;
+        row.Cells["candidate"].ReadOnly = !point;
+        row.Cells["candidate"].Value = point ? L.T("导入 ▾") : "";
         foreach (var cell in new[] { skill, row.Cells["x"], row.Cells["y"] })
             cell.Style.BackColor = cell.ReadOnly ? Palette.Subtle : Palette.Surface;
         if (row == grid.CurrentRow) UpdatePointTools();

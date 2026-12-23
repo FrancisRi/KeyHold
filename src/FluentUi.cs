@@ -651,6 +651,12 @@ namespace KeyHoldMacro
                 }
                 if (!(grid.Columns[e.ColumnIndex] is DataGridViewButtonColumn)) return;
                 FluentPalette p = PaletteFor(grid); e.PaintBackground(e.ClipBounds, true);
+                if (grid.Rows[e.RowIndex].Cells[e.ColumnIndex].ReadOnly && string.IsNullOrEmpty(Convert.ToString(e.FormattedValue)))
+                {
+                    e.Paint(e.ClipBounds, DataGridViewPaintParts.Border);
+                    e.Handled = true;
+                    return;
+                }
                 Rectangle r = Rectangle.Inflate(e.CellBounds, -8, -5);
                 e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
                 using (GraphicsPath path = Round(r, 4))
