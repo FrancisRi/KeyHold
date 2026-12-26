@@ -397,6 +397,27 @@ internal static partial class UiTests
             var b = read.ReadTiming(new BattleSettings { KeyHoldMs = 88, Left = 100, Right = 200, Bottom = 50 });
             Check(read.Id("auto") == 0x1105 && b.FastEscMs == 19 && b.MouseCycleMs == 57 && b.RepeatCycleMs == 25 &&
                 b.Left == 100 && b.KeyHoldMs == 88, "preset overwrite and independent timing import");
+            var json = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path));
+            var timingJson = json["timing"];
+            timingJson["frame_fast"]["esc_gap_ms"] = System.Text.Json.Nodes.JsonNode.Parse("16.0");
+            timingJson["point_card"].AsObject().Remove("up_to_return_ms");
+            File.WriteAllText(path, json.ToJsonString());
+            var legacy = PresetKeys.Read(path);
+            var normalized = legacy.ReadTiming(null);
+            Check(normalized.FastEscMs == 16 && normalized.TargetReturnMs == 0,
+                "accept BAauto decimal notation and older point-card timing");
+            legacy.Save(path, normalized);
+            Check(PresetKeys.Read(path).ReadTiming(null).TargetReturnMs == 0, "legacy preset re-export");
+            foreach (string bad in new[] { "16.5", "-1.0", "60001.0", "null", "\"16\"" })
+            {
+                timingJson["frame_fast"]["esc_gap_ms"] = System.Text.Json.Nodes.JsonNode.Parse(bad);
+                File.WriteAllText(path, json.ToJsonString());
+                try { PresetKeys.Read(path); throw new Exception("Accepted invalid timing " + bad); }
+                catch (ArgumentException ex)
+                {
+                    Check(ex.Message.Contains("frame_fast.esc_gap_ms"), "identify invalid timing " + bad);
+                }
+            }
         }
         finally { if (File.Exists(path)) File.Delete(path); }
     }
@@ -405,7 +426,7 @@ internal static partial class UiTests
     {
         TestPresets();
         Type api = typeof(KeyboardWorker).GetNestedType("Api", BindingFlags.NonPublic);
-        Check((uint)api.GetMethod("kh_abi_version").Invoke(null, null) == 5u,
+        Check((uint)api.GetMethod("kh_abi_version").Invoke(null, null) == 6u,
             "actual Rust DLL loads without starting a hook");
         bool besideRunner = false;
         using (System.Diagnostics.Process process = System.Diagnostics.Process.GetCurrentProcess())
@@ -414,7 +435,7 @@ internal static partial class UiTests
                     StringComparison.OrdinalIgnoreCase)) { besideRunner = true; break; }
         Check(besideRunner, "native component is resolved next to the test executable rather than the working directory");
         Check(Marshal.SizeOf(typeof(WorkerHand)) == 40 && Marshal.SizeOf(typeof(WorkerBinding)) == 12 && Marshal.SizeOf(typeof(WorkerStep)) == 24 &&
-            Marshal.SizeOf(typeof(WorkerNativeEvent)) == 40, "managed layout matches the Rust x64 ABI");
+            Marshal.SizeOf(typeof(WorkerNativeEvent)) == 48, "managed layout matches the Rust x64 ABI");
         Profile profile = new Profile { SuppressKeys = false, PauseOnFocusLoss = false };
         Macro macro = new Macro { Key = "E", X = -100, Y = 250, MainDurationMs = 45, AfterMainDelayMs = 11 };
         macro.BeforeActions.Add(new MacroAction { Key = "1", DurationMs = 40, DelayAfterMs = 10 });

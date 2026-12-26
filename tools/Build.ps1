@@ -1,8 +1,17 @@
 param(
     [switch] $Test,
-    [string] $OutputDirectory
+    [string] $OutputDirectory,
+    [switch] $ForLaunch
 )
 $ErrorActionPreference = 'Stop'
+if ($ForLaunch) {
+    # The existing process may have unsaved edits and locks the desktop binaries.
+    $existing = $null
+    if ([Threading.Mutex]::TryOpenExisting('Local\KeyHoldMacro-76D6DF29', [ref]$existing)) {
+        $existing.Dispose()
+        throw 'KeyHold is running. Save your changes and exit from the tray before restarting.'
+    }
+}
 $project = Split-Path -Parent $PSScriptRoot
 $target = 'x86_64-pc-windows-gnu'
 $toolchain = 'stable-' + $target

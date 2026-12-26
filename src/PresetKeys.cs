@@ -185,8 +185,21 @@ internal sealed class PresetKeys
     {
         int Field(string group, string name, int value)
         {
-            if (Timing[group] is JsonObject fields && fields[name] is JsonValue field && field.TryGetValue<int>(out int ms))
+            if (Timing[group] is not JsonObject fields)
+                throw new ArgumentException(L.F("无效的预设时序：{0}", group + "." + name));
+            // BAauto before preview.6 omitted this field and returned immediately.
+            if (group == "point_card" && name == "up_to_return_ms" && !fields.ContainsKey(name))
+                fields[name] = 0;
+            if (fields[name] is JsonValue field)
             {
+                if (!field.TryGetValue<int>(out int ms))
+                {
+                    if (!field.TryGetValue<decimal>(out decimal number) || number < 0 || number > 60000)
+                        throw new ArgumentException(L.F("无效的预设时序：{0}", group + "." + name));
+                    if (decimal.Truncate(number) != number)
+                        throw new ArgumentException(L.F("时序 {0} 含小数，请先改为整数毫秒。", group + "." + name));
+                    fields[name] = ms = (int)number;
+                }
                 if (!write) return ms;
                 if (ms != value)
                 {

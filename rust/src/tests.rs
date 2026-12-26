@@ -1,7 +1,7 @@
 use crate::engine::{Action, Engine, Error, Key, Kind, Output, Point, Result};
 use crate::worker::{
-    Command, Event, Platform, Profile, Reason, Shared, Worker, ERROR, KEY, POINT, RUNNING, START,
-    STOPPED,
+    Capture, Command, Event, Platform, Profile, Reason, Shared, Worker, ERROR, KEY, POINT, RUNNING,
+    START, STOPPED,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -687,7 +687,11 @@ fn paused_worker_retries_owned_inputs_until_both_are_released() {
     assert!(w.key(69, true));
     w.platform.fail_key_up = true;
     w.platform.fail_mouse_up = true;
-    w.command(Command::Stop(Reason::F12 as i32, true));
+    w.command(Command::Stop(
+        Reason::F12 as i32,
+        true,
+        w.shared.invalidate(),
+    ));
     assert_eq!(events(&w)[0].kind, ERROR);
     w.platform.events.clear();
 
@@ -724,7 +728,7 @@ fn f6_and_key_capture_are_paused_and_keep_pairs() {
     );
     assert_eq!(w.platform.events, ["down:100,200", "up"]);
     assert!(w.key(69, false));
-    w.command(Command::CaptureKey);
+    w.command(w.shared.request_capture(Capture::Key));
     assert_eq!(events(&w)[0].cue, 0);
     assert!(!w.key(16, true));
     assert!(!w.key(16, false));
@@ -751,6 +755,119 @@ fn f8_pause_and_shutdown_clean_up_without_replaying() {
 
 fn repeat() -> Action {
     action(Kind::Loop, 1, 0)
+}
+
+#[test]
+fn emergency_invalidates_queued_captures_and_replacements() {
+    for capture in [
+        Capture::Key,
+        Capture::BindPoint,
+        Capture::Preset,
+        Capture::Point { request: 42 },
+    ] {
+        let mut w = worker();
+        let pending = w.shared.request_capture(capture);
+        press(&mut w, 0x7b);
+        w.command(pending);
+        assert!(!w.mouse_button(1, true, (55, 66)));
+        assert!(!w.mouse_button(1, false, (55, 66)));
+        assert!(!w.key(69, true));
+        assert!(!w.key(69, false));
+        let log = events(&w);
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].reason, Reason::F12 as i32);
+    }
+    let mut w = worker();
+    let old = w.shared.request_capture(Capture::Key);
+    let next = w.shared.request_capture(Capture::Point { request: 7 });
+    w.command(old);
+    w.command(next);
+    assert!(!w.key(69, true));
+    assert!(w.mouse_button(1, true, (55, 66)));
+    w.shared.invalidate();
+    assert!(w.mouse_button(1, false, (55, 66)));
+}
+
+#[test]
+fn key_capture_expires_and_respects_cancellation_before_queue_drain() {
+    let mut w = worker();
+    w.command(w.shared.request_capture(Capture::Key));
+    assert_eq!(w.service(), Some(ms(15000)));
+    w.platform.time = ms(15000);
+    assert!(!w.key(69, true));
+    assert!(!w.key(69, false));
+    assert_eq!(
+        events(&w).last().unwrap().reason,
+        Reason::CaptureCancelled as i32
+    );
+    w.command(w.shared.request_capture(Capture::Key));
+    w.shared.invalidate();
+    assert!(!w.key(69, true));
+    assert!(!w.key(69, false));
+    w.command(w.shared.request_capture(Capture::Key));
+    press(&mut w, 70);
+    let e = events(&w).pop().unwrap();
+    assert_eq!((e.kind, e.ticket), (KEY, w.shared.ticket()));
+}
+
+#[test]
+fn key_up_checks_focus_before_restoring_but_always_pairs() {
+    for pause in [true, false] {
+        let mut w = worker();
+        let mut plan = profile(HashMap::from([(
+            81,
+            vec![action(Kind::Visit((505, 610)), 16, 16), repeat()],
+        )]));
+        plan.pause_on_focus_loss = pause;
+        w.command(Command::Start(plan, 42, w.shared.invalidate()));
+        w.platform.cursor = Some((35, 40));
+        assert!(w.key(81, true));
+        w.platform.foreground = 52;
+        assert!(w.key(81, false));
+        w.foreground_changed();
+        if pause {
+            assert_eq!(w.platform.events, ["down:505,610", "up"]);
+            assert_eq!(events(&w).last().unwrap().reason, Reason::Focus as i32);
+        } else {
+            assert_eq!(w.platform.events, ["down:505,610", "up", "move:35,40"]);
+        }
+        assert!(!w.key(81, false));
+    }
+}
+
+#[test]
+fn physical_drag_skips_clicks_and_resumes_on_next_cycle() {
+    let mut w = worker();
+    enable(
+        &mut w,
+        HashMap::from([(2, vec![action(Kind::PulseClick, 1, 16), repeat()])]),
+    );
+    assert!(!w.mouse_button(1, true, (1, 1)));
+    assert!(w.mouse_button(2, true, (1, 1)));
+    w.platform.time = ms(16);
+    w.service();
+    assert!(w.platform.events.is_empty());
+    assert!(!w.mouse_button(1, false, (2, 3)));
+    w.platform.time = ms(32);
+    w.service();
+    assert_eq!(w.platform.events, ["here", "up"]);
+    assert!(w.mouse_button(2, false, (2, 3)));
+}
+
+#[test]
+fn physical_left_takes_over_owned_click_or_hold_including_stop() {
+    for kind in [Kind::Hold((4, 5)), Kind::Click((4, 5)), Kind::Visit((4, 5))] {
+        let mut w = worker();
+        enable(&mut w, HashMap::from([(69, vec![action(kind, 10, 0)])]));
+        assert!(w.key(69, true));
+        assert!(!w.mouse_button(1, true, (4, 5)));
+        assert!(w.key(69, false));
+        w.platform.time = ms(10);
+        w.service();
+        press(&mut w, 0x7b);
+        assert!(!w.mouse_button(1, false, (7, 9)));
+        assert_eq!(w.platform.events, ["down:4,5"]);
+    }
 }
 
 #[test]
@@ -1011,18 +1128,18 @@ fn record_consumes_only_one_physical_click_and_can_be_cancelled() {
     let mut w = worker();
     assert!(!w.mouse_button(1, true, (0, 0)));
     assert!(!w.mouse_button(1, false, (0, 0)));
-    w.command(Command::RecordPoint(0));
+    w.command(w.shared.request_capture(Capture::Point { request: 0 }));
     assert_eq!(events(&w)[0].reason, Reason::RecordReady as i32);
     assert!(w.mouse_button(1, true, (-72, 85)));
     assert!(w.mouse_button(1, false, (0, 0)));
     let point = events(&w).pop().unwrap();
     assert_eq!(
-        (point.kind, point.x, point.y, point.ticket),
+        (point.kind, point.x, point.y, point.request),
         (crate::worker::RECORDED, -72, 85, 0)
     );
     assert!(!w.mouse_button(1, true, (0, 0)));
     assert!(!w.mouse_button(1, false, (0, 0)));
-    w.command(Command::RecordPoint(0));
+    w.command(w.shared.request_capture(Capture::Point { request: 0 }));
     press(&mut w, 0x7b);
     assert!(!w.mouse_button(1, true, (0, 0)));
     assert!(w.platform.events.is_empty());
@@ -1054,7 +1171,7 @@ fn f6_and_record_alias_sample_once_per_press_without_stealing_clicks() {
     let mut w = worker();
     w.command(Command::Shortcuts(0x178, 70));
     for key in [0x75, 70] {
-        w.command(Command::RecordPoint(3));
+        w.command(w.shared.request_capture(Capture::Point { request: 3 }));
         events(&w);
         w.platform.cursor = Some((-42, 80));
         assert!(w.key(key, true));
@@ -1084,7 +1201,7 @@ fn toolbar_recording_accepts_an_external_click_and_preserves_the_pair_after_stop
     w.platform.foreground = 99;
     w.platform.hit = Some(42);
     w.command(Command::Shortcuts(0x178, 0));
-    w.command(Command::RecordPoint(17));
+    w.command(w.shared.request_capture(Capture::Point { request: 17 }));
     assert_eq!(w.service(), Some(Duration::from_secs(15)));
     assert!(w.mouse_button(1, true, (-112, 86)));
     press(&mut w, 0x7b);
@@ -1096,7 +1213,8 @@ fn toolbar_recording_accepts_an_external_click_and_preserves_the_pair_after_stop
         .collect();
     assert_eq!(recorded.len(), 1);
     let p = recorded[0];
-    assert_eq!((p.ticket, p.x, p.y), (17, -112, 86));
+    assert_eq!((p.request, p.x, p.y), (17, -112, 86));
+    assert_ne!(p.ticket, w.shared.ticket());
     assert!(w.platform.events.is_empty());
 }
 
@@ -1105,12 +1223,12 @@ fn recording_rejects_own_window_unrelated_window_and_expired_clicks() {
     let mut w = worker();
     for hit in [99, 43, 0] {
         w.platform.hit = Some(hit);
-        w.command(Command::RecordPoint(0));
+        w.command(w.shared.request_capture(Capture::Point { request: 0 }));
         assert!(w.mouse_button(1, true, (4, 4)));
         assert!(w.mouse_button(1, false, (4, 4)));
         assert!(events(&w).iter().all(|e| e.kind == STOPPED));
     }
-    w.command(Command::RecordPoint(0));
+    w.command(w.shared.request_capture(Capture::Point { request: 0 }));
     w.platform.time = Duration::from_secs(15);
     assert!(!w.mouse_button(1, true, (4, 4)));
     assert!(!w.mouse_button(1, false, (4, 4)));
@@ -1123,16 +1241,16 @@ fn recording_rejects_own_window_unrelated_window_and_expired_clicks() {
 #[test]
 fn point_binding_cancels_on_escape_or_timeout_and_accepts_one_key() {
     let mut w = worker();
-    w.command(Command::BindPoint);
+    w.command(w.shared.request_capture(Capture::BindPoint));
     press(&mut w, 27);
     assert!(!w.key(69, true));
     assert!(!w.key(69, false));
-    w.command(Command::BindPoint);
+    w.command(w.shared.request_capture(Capture::BindPoint));
     w.platform.time = Duration::from_secs(15);
     assert!(!w.key(69, true));
     assert!(!w.key(69, false));
     assert!(events(&w).iter().all(|e| e.kind == STOPPED));
-    w.command(Command::BindPoint);
+    w.command(w.shared.request_capture(Capture::BindPoint));
     press(&mut w, 70);
     assert_eq!(w.service(), None);
     let key = events(&w).pop().unwrap();
@@ -1146,7 +1264,7 @@ fn point_binding_cancels_on_escape_or_timeout_and_accepts_one_key() {
 #[test]
 fn preset_capture_reads_keyboard_modifiers_and_side_buttons() {
     let mut w = worker();
-    w.command(Command::CapturePreset);
+    w.command(w.shared.request_capture(Capture::Preset));
     w.key(164, true);
     w.key(92, true);
     assert!(w.mouse_button(5, true, (0, 0)));
@@ -1159,20 +1277,20 @@ fn preset_capture_reads_keyboard_modifiers_and_side_buttons() {
 #[test]
 fn preset_capture_expires_and_rejects_a_changed_target() {
     let mut w = worker();
-    w.command(Command::CapturePreset);
+    w.command(w.shared.request_capture(Capture::Preset));
     assert_eq!(w.service(), Some(Duration::from_secs(15)));
     w.platform.time = Duration::from_secs(15);
     assert_eq!(w.service(), None);
     assert!(!w.key(69, true));
     assert!(!w.key(69, false));
-    w.command(Command::RecordPoint(0));
+    w.command(w.shared.request_capture(Capture::Point { request: 0 }));
     w.platform.hit = Some(43);
     assert!(w.mouse_button(1, true, (10, 50)));
     assert!(w.mouse_button(1, false, (10, 50)));
-    w.command(Command::RecordPoint(0));
+    w.command(w.shared.request_capture(Capture::Point { request: 0 }));
     press(&mut w, 27);
     assert!(!w.mouse_button(1, true, (0, 0)));
-    w.command(Command::CapturePreset);
+    w.command(w.shared.request_capture(Capture::Preset));
     w.key(162, true);
     press(&mut w, 120);
     let log = events(&w);

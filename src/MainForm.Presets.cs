@@ -107,7 +107,19 @@ internal sealed partial class MainForm
             individual.CheckedChanged += (_, _) =>
             {
                 if (updating) return;
-                if (individual.Checked) timing.SetIntervals(Role, timing.Intervals(Role), true);
+                if (individual.Checked)
+                {
+                    var shared = timing.Intervals(Role);
+                    if (shared.Any(ms => ms < 0) || (Role.StartsWith("spam_") && shared.All(ms => ms == 0)))
+                    {
+                        updating = true;
+                        individual.Checked = false;
+                        updating = false;
+                        Message.Text = L.T("请先修正共用间隔，再切换到独立时序。");
+                        return;
+                    }
+                    timing.SetIntervals(Role, shared, true);
+                }
                 else timing.UseSharedIntervals(Role);
                 LoadSelected();
             };

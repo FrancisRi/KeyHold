@@ -76,7 +76,7 @@ rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
 .\Start.cmd
 ```
 
-`Build.cmd` 将 WinForms 程序、JSON 依赖和 Rust 后台发布到 `.build\desktop`。首次构建需要访问 NuGet。`Start.cmd` 从该目录启动新版，也可以直接运行其中的 `KeyHold.exe`。便携分发时复制整个目录。无人值守构建可直接执行 `.\tools\Build.ps1`。运行 `.\tools\Package.ps1` 会从空目录构建便携 ZIP 并生成 SHA-256 校验文件。
+`Build.cmd` 将 WinForms 程序、JSON 依赖和 Rust 后台发布到 `.build\desktop`。首次构建需要访问 NuGet。使用 `Start.cmd` 前请先保存并退出正在运行的实例。脚本会先增量构建，成功后从该目录启动新版。要直接运行已有构建，可打开目录中的 `KeyHold.exe`。便携分发时复制整个目录。无人值守构建可直接执行 `.\tools\Build.ps1`。运行 `.\tools\Package.ps1` 会从空目录构建便携 ZIP 并生成 SHA-256 校验文件。
 
 ## 测试
 

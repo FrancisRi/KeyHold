@@ -20,7 +20,7 @@ namespace KeyHoldMacro
     internal sealed class WorkerEvent
     {
         public string Kind, Text;
-        public int X, Y, Key, StartVersion;
+        public int X, Y, Key, StartVersion, Request;
         public WorkerReason Reason;
         public FeedbackCue Cue;
         public IntPtr Window;
@@ -32,6 +32,7 @@ namespace KeyHoldMacro
         public IntPtr Window;
         public int Kind, Reason, Cue, Ticket, X, Y, Key;
         public uint OsError;
+        public int Request;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -183,7 +184,7 @@ namespace KeyHoldMacro
         {
             try
             {
-                if (Api.kh_abi_version() != 5) throw ComponentError(null);
+                if (Api.kh_abi_version() != 6) throw ComponentError(null);
                 int[] keys = new int[KeyCatalog.Keys.Count]; KeyCatalog.Keys.Values.CopyTo(keys, 0);
                 uint error;
                 IntPtr value = Api.kh_create(keys, keys.Length, out error);
@@ -281,7 +282,8 @@ namespace KeyHoldMacro
             }
             return new WorkerEvent { Kind = kind, Reason = (WorkerReason)e.Reason,
                 Text = e.Kind == 2 ? L.T("运行中：") + Native.WindowTitle(e.Window) : Message(e),
-                Window = e.Window, X = e.X, Y = e.Y, Key = e.Key, StartVersion = e.Ticket, Cue = (FeedbackCue)e.Cue };
+                Window = e.Window, X = e.X, Y = e.Y, Key = e.Key, StartVersion = e.Ticket,
+                Request = e.Request, Cue = (FeedbackCue)e.Cue };
         }
 
         private static string Message(WorkerNativeEvent e)
@@ -295,7 +297,7 @@ namespace KeyHoldMacro
                 case WorkerReason.Suspend: return L.T("系统休眠，已暂停。");
                 case WorkerReason.ActionPoint: return L.T("请切换到目标应用，按 F6 为个性化动作取点。");
                 case WorkerReason.PointBinding: return L.T("请在 15 秒内按一个触发键，Esc 或 F12 取消。");
-                case WorkerReason.KeyCapture: return L.T("请按要绑定的单键；F12 取消录入。");
+                case WorkerReason.KeyCapture: return L.T("请在 15 秒内按要绑定的单键，F12 取消录入。");
                 case WorkerReason.Focus: return L.T("已暂停：前台窗口发生变化。回到目标应用后按 F8。");
                 case WorkerReason.F8: return L.T("已暂停（F8）。");
                 case WorkerReason.F12: return L.T("已紧急停止并释放鼠标（F12）。");

@@ -53,6 +53,7 @@ pub struct Event {
     pub y: i32,
     pub key: i32,
     pub os_error: u32,
+    pub request: i32,
 }
 
 impl Event {
@@ -96,11 +97,8 @@ pub(crate) struct Profile {
 
 pub(crate) enum Command {
     Start(Profile, isize, i32),
-    Stop(i32, bool),
-    CaptureKey,
-    BindPoint,
-    RecordPoint(i32),
-    CapturePreset,
+    Stop(i32, bool, i32),
+    Capture(Capture, i32),
     Shortcuts(Key, Key),
 }
 
@@ -126,6 +124,9 @@ impl Shared {
     }
     pub fn invalidate(&self) -> i32 {
         self.ticket.fetch_add(1, Ordering::SeqCst).wrapping_add(1)
+    }
+    pub fn request_capture(&self, capture: Capture) -> Command {
+        Command::Capture(capture, self.invalidate())
     }
     fn push(&self, event: Event) {
         self.events.lock().unwrap().events.push_back(event);
@@ -163,7 +164,7 @@ pub(crate) trait Platform: Output {
 }
 
 #[derive(Clone, Copy)]
-enum Capture {
+pub(crate) enum Capture {
     Key,
     Preset,
     BindPoint,
@@ -180,6 +181,7 @@ pub(crate) struct Worker<P> {
     target: isize,
     pause_on_focus_loss: bool,
     capture: Option<Capture>,
+    capture_ticket: i32,
     capture_deadline: Option<Duration>,
     record_swallowed: bool,
     stop_chord: Key,
@@ -214,6 +216,7 @@ impl<P: Platform> Worker<P> {
             target: 0,
             pause_on_focus_loss: true,
             capture: None,
+            capture_ticket: 0,
             capture_deadline: None,
             record_swallowed: false,
             stop_chord: 0x178,
@@ -251,28 +254,35 @@ impl<P: Platform> Worker<P> {
         self.capture_deadline = None;
     }
 
-    fn begin_capture(&mut self, capture: Capture) -> Result<()> {
+    fn begin_capture(&mut self, capture: Capture, ticket: i32) -> Result<()> {
+        // Low-level hotkeys can run before previously queued commands are drained.
+        if ticket != self.shared.ticket() {
+            return Ok(());
+        }
         let reason = match capture {
             Capture::Point { .. } => Reason::RecordReady,
             Capture::BindPoint => Reason::PointBinding,
             _ => Reason::KeyCapture,
         };
-        self.stop(reason as i32, false)?;
+        self.stop_at(reason as i32, false, ticket)?;
         self.capture = Some(capture);
-        if !matches!(capture, Capture::Key) {
-            self.capture_deadline = Some(self.platform.now() + CAPTURE_TIMEOUT);
-        }
+        self.capture_ticket = ticket;
+        self.capture_deadline = Some(self.platform.now() + CAPTURE_TIMEOUT);
         Ok(())
     }
 
     fn stop(&mut self, reason: i32, emergency: bool) -> Result<()> {
+        self.stop_at(reason, emergency, self.shared.ticket())
+    }
+
+    fn stop_at(&mut self, reason: i32, emergency: bool, ticket: i32) -> Result<()> {
         self.cancel_capture();
         self.engine.stop(&mut self.platform)?;
         self.report(
             Event {
                 kind: STOPPED,
                 reason,
-                ticket: self.shared.ticket(),
+                ticket,
                 ..Event::default()
             },
             emergency,
@@ -358,16 +368,13 @@ impl<P: Platform> Worker<P> {
     pub fn command(&mut self, command: Command) {
         let result = match command {
             Command::Start(profile, target, ticket) => self.start(profile, target, ticket),
-            Command::Stop(reason, confirm) => self.stop(reason, confirm),
+            Command::Stop(reason, confirm, ticket) => self.stop_at(reason, confirm, ticket),
             Command::Shortcuts(stop, record) => {
                 self.stop_chord = stop;
                 self.record_chord = record;
                 Ok(())
             }
-            Command::CapturePreset => self.begin_capture(Capture::Preset),
-            Command::RecordPoint(request) => self.begin_capture(Capture::Point { request }),
-            Command::BindPoint => self.begin_capture(Capture::BindPoint),
-            Command::CaptureKey => self.begin_capture(Capture::Key),
+            Command::Capture(capture, ticket) => self.begin_capture(capture, ticket),
         };
         if let Err(error) = result {
             self.fail(error);
@@ -415,11 +422,18 @@ impl<P: Platform> Worker<P> {
     }
 
     fn expire_capture(&mut self) {
+        // A UI cancellation invalidates the capture before its Stop reaches us.
+        if self.capture.is_some() && self.capture_ticket != self.shared.ticket() {
+            self.cancel_capture();
+            return;
+        }
         if self
             .capture_deadline
             .is_some_and(|at| self.platform.now() >= at)
         {
-            if let Err(err) = self.stop(Reason::CaptureCancelled as i32, false) {
+            if let Err(err) =
+                self.stop_at(Reason::CaptureCancelled as i32, false, self.capture_ticket)
+            {
                 self.fail(err);
             }
         }
@@ -469,10 +483,15 @@ impl<P: Platform> Worker<P> {
             return self.key(key, down);
         }
         if !down {
-            return std::mem::take(&mut self.record_swallowed);
+            if std::mem::take(&mut self.record_swallowed) {
+                return true;
+            }
+            self.engine.physical_left(false);
+            return false;
         }
         self.expire_capture();
         let Some(Capture::Point { request }) = self.capture else {
+            self.engine.physical_left(true);
             return false;
         };
         self.record_swallowed = true;
@@ -486,17 +505,20 @@ impl<P: Platform> Worker<P> {
             || current == 0
             || (hit != current && !self.platform.own_window(current))
         {
-            if let Err(err) = self.stop(Reason::CaptureCancelled as i32, false) {
+            if let Err(err) =
+                self.stop_at(Reason::CaptureCancelled as i32, false, self.capture_ticket)
+            {
                 self.fail(err);
             }
             return true;
         }
-        if let Err(err) = self.stop(Reason::Point as i32, false) {
+        if let Err(err) = self.stop_at(Reason::Point as i32, false, self.capture_ticket) {
             self.fail(err);
         } else {
             self.shared.push(Event {
                 kind: RECORDED,
-                ticket: request,
+                ticket: self.capture_ticket,
+                request,
                 x: point.0,
                 y: point.1,
                 ..Event::default()
@@ -544,6 +566,7 @@ impl<P: Platform> Worker<P> {
             self.engine.mark_down(key);
             self.shared.push(Event {
                 kind: PRESET_KEY,
+                ticket: self.capture_ticket,
                 key: key as i32,
                 x: mods as i32,
                 ..Event::default()
@@ -573,6 +596,7 @@ impl<P: Platform> Worker<P> {
             self.engine.mark_down(key);
             self.shared.push(Event {
                 kind: KEY,
+                ticket: self.capture_ticket,
                 reason: if binding {
                     Reason::PointBinding as i32
                 } else {
@@ -584,9 +608,15 @@ impl<P: Platform> Worker<P> {
             block = true;
             Ok(())
         } else {
-            (if down { self.check_focus() } else { Ok(()) })
-                .and_then(|()| self.engine.key_event(&mut self.platform, key, down))
-                .map(|swallow| block |= swallow)
+            // Key-up can restore a cursor too. Always clear its paired interception,
+            // even if stopping on focus loss encounters an output error.
+            let focus = self.check_focus();
+            if down && focus.is_err() {
+                focus
+            } else {
+                let input = self.engine.key_event(&mut self.platform, key, down);
+                focus.and(input.map(|swallow| block |= swallow))
+            }
         };
         if let Err(error) = result {
             block |= swallowed || self.engine.swallowed(key);

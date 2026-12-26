@@ -9,7 +9,7 @@ mod worker;
 mod abi {
     use super::engine::{Action, Hand, Kind};
     use super::windows::Runtime;
-    use super::worker::{Command, Event, Profile};
+    use super::worker::{Capture, Command, Event, Profile};
     use std::collections::HashMap;
     use std::{ptr, slice};
 
@@ -137,7 +137,7 @@ mod abi {
 
     #[no_mangle]
     pub extern "C" fn kh_abi_version() -> u32 {
-        5
+        6
     }
 
     #[no_mangle]
@@ -221,8 +221,8 @@ mod abi {
     #[no_mangle]
     pub unsafe extern "C" fn kh_stop(handle: *const Runtime, reason: i32, confirm: i32) {
         if let Some(h) = handle.as_ref() {
-            h.shared.invalidate();
-            h.post(Command::Stop(reason, confirm != 0));
+            let ticket = h.shared.invalidate();
+            h.post(Command::Stop(reason, confirm != 0, ticket));
         }
     }
 
@@ -245,15 +245,13 @@ mod abi {
     #[no_mangle]
     pub unsafe extern "C" fn kh_capture_preset(handle: *const Runtime) -> i32 {
         let Some(h) = handle.as_ref() else { return 0 };
-        h.shared.invalidate();
-        i32::from(h.post(Command::CapturePreset))
+        i32::from(h.post(h.shared.request_capture(Capture::Preset)))
     }
 
     #[no_mangle]
     pub unsafe extern "C" fn kh_record_point(handle: *const Runtime, request: i32) -> i32 {
         let Some(h) = handle.as_ref() else { return 0 };
-        h.shared.invalidate();
-        i32::from(h.post(Command::RecordPoint(request)))
+        i32::from(h.post(h.shared.request_capture(Capture::Point { request })))
     }
 
     #[no_mangle]
@@ -261,12 +259,11 @@ mod abi {
         let Some(h) = handle.as_ref() else {
             return 0;
         };
-        h.shared.invalidate();
-        i32::from(h.post(if bind_point != 0 {
-            Command::BindPoint
+        i32::from(h.post(h.shared.request_capture(if bind_point != 0 {
+            Capture::BindPoint
         } else {
-            Command::CaptureKey
-        }))
+            Capture::Key
+        })))
     }
 
     #[no_mangle]
@@ -296,7 +293,7 @@ mod abi {
         assert_eq!(size_of::<Hand>(), 40);
         assert_eq!(
             (size_of::<Event>(), size_of::<Binding>(), size_of::<Step>()),
-            (40, 12, 24)
+            (48, 12, 24)
         );
         let steps = [Step {
             kind: 4,

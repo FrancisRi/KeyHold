@@ -21,7 +21,8 @@ internal sealed partial class MainForm
     };
     private Button applyPoint, removePoint, recordRow;
     private int nextCandidate, nextRequest;
-    private (int Request, int Row)? recording;
+    private readonly int[] rowRevisions = new int[15];
+    private (int Request, int Row, int Revision)? recording;
     private (Candidate Item, int Row)? bindingPoint;
 
     private void AddRecordingTools(FlowLayoutPanel tools)
@@ -57,12 +58,33 @@ internal sealed partial class MainForm
         removePoint.Enabled = hasPoint;
     }
 
+    private void RowEdited(int index)
+    {
+        rowRevisions[index]++;
+        if (captureRow == index) CancelRowCapture();
+    }
+
+    private void BeginRowCapture()
+    {
+        if (!grid.EndEdit()) return;
+        captureRow = SelectedRow();
+        try { worker?.CaptureKey(); }
+        catch (Exception ex) { captureRow = -1; Error(ex.Message); }
+    }
+
+    private void CancelRowCapture()
+    {
+        if (captureRow < 0) return;
+        captureRow = -1;
+        worker?.Stop(WorkerReason.CaptureCancelled);
+    }
+
     private void BeginRecording(int? row)
     {
-        grid.EndEdit();
+        if (!grid.EndEdit()) return;
         // Only an explicit row request may overwrite coordinates.
         int request = row.HasValue ? ++nextRequest : 0;
-        recording = row.HasValue ? (request, row.Value) : null;
+        recording = row.HasValue ? (request, row.Value, rowRevisions[row.Value]) : null;
         try { worker?.RecordPoint(request); }
         catch (Exception ex) { recording = null; Error(ex.Message); }
     }
@@ -70,12 +92,22 @@ internal sealed partial class MainForm
     private void ReceiveRecording(WorkerEvent e)
     {
         var point = new Point(e.X, e.Y);
-        if (e.StartVersion != 0)
+        if (e.Request != 0)
         {
-            if (recording is not { } target || e.StartVersion != target.Request) return;
+            if (recording is not { } target || e.Request != target.Request) return;
             recording = null;
-            if (!settingsOpen && editing == null && Enabled && !grid.Rows[target.Row].Cells["x"].ReadOnly)
+            var row = grid.Rows[target.Row];
+            if (!settingsOpen && editing == null && Enabled && !row.Cells["x"].ReadOnly &&
+                rowRevisions[target.Row] == target.Revision &&
+                !(grid.CurrentRow == row && grid.IsCurrentCellDirty))
             {
+                if (string.IsNullOrEmpty(row.Cells["key"].Value as string))
+                {
+                    AddCandidate(point);
+                    // Never start intercepting keys automatically in the clicked window.
+                    status.Text = L.T("本行尚未绑键，已保留候选点。点击“带入本行”绑定按键。");
+                    return;
+                }
                 FillPoint(target.Row, point);
                 status.Text = picked.Text;
                 return;
@@ -128,11 +160,8 @@ internal sealed partial class MainForm
     {
         if (!grid.Enabled || bindingPoint != null || row == null || row.Cells["x"].ReadOnly ||
             !candidates.Items.Contains(item) || !grid.EndEdit()) return;
-        if (countdownTimer.Enabled)
-        {
-            CancelCountdown();
-            worker?.Stop(WorkerReason.CancelCountdown);
-        }
+        CancelPendingStart();
+        CancelRowCapture();
         candidates.SelectedItem = item;
         if (string.IsNullOrEmpty(row.Cells["key"].Value as string))
         {

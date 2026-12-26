@@ -1,11 +1,9 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-if not exist ".build\desktop\KeyHold.exe" goto build
-if not exist ".build\desktop\keyhold_worker.dll" goto build
-goto run
-:build
-call Build.cmd
-if errorlevel 1 exit /b 1
-:run
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\Build.ps1" -ForLaunch
+if errorlevel 1 (
+    pause
+    exit /b 1
+)
 start "" "%~dp0.build\desktop\KeyHold.exe"

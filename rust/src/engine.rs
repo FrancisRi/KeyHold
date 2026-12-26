@@ -194,6 +194,16 @@ impl Engine {
         self.down[key] = true;
     }
 
+    // The mouse hook excludes injected input. Once a real press reaches the OS,
+    // its matching physical up owns the button, even during a timed click.
+    pub fn physical_left(&mut self, down: bool) {
+        self.down[1] = down;
+        if down {
+            self.mouse = MouseHold::None;
+            self.displaced = None;
+        }
+    }
+
     pub fn swallowed(&self, key: Key) -> bool {
         self.swallowed[key]
     }
@@ -291,6 +301,11 @@ impl Engine {
                 break;
             };
             let finite = match action.kind {
+                // Keep each action's timing, including a loop's only positive wait.
+                // Never drag, reposition or release a user's physical left button.
+                Kind::Click(_) | Kind::Visit(_) | Kind::Here if self.down[1] => true,
+                Kind::Hold(_) if self.down[1] => self.trigger_released,
+                Kind::Move(_) | Kind::Position(_) | Kind::PulseClick if self.down[1] => false,
                 Kind::Loop => {
                     // Only plans with a positive wait per cycle pass ABI validation.
                     self.sequence.as_mut().unwrap().index = 0;

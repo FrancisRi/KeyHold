@@ -62,10 +62,10 @@ internal static partial class UiTests
         ContextMenuStrip MenuFor(int row) => (ContextMenuStrip)typeof(MainForm)
             .GetMethod("CreateCandidateMenu", BindingFlags.NonPublic | BindingFlags.Instance)
             .Invoke(main, new object[] { grid.Rows[row] });
-        void Send(int kind, WorkerReason reason = WorkerReason.None, int x = 0, int y = 0, int key = 0, int ticket = 0)
+        void Send(int kind, WorkerReason reason = WorkerReason.None, int x = 0, int y = 0, int key = 0, int request = 0)
         {
             var e = KeyboardWorker.Decode(new WorkerNativeEvent {
-                Kind = kind, Reason = (int)reason, X = x, Y = y, Key = key, Ticket = ticket
+                Kind = kind, Reason = (int)reason, X = x, Y = y, Key = key, Request = request
             });
             Call(main, "HandleWorkerEvent", e, new FeedbackBatch(), null);
         }
@@ -74,7 +74,7 @@ internal static partial class UiTests
             Send(3, WorkerReason.RecordReady);
             Check(Field<Label>(main, "runState").Text == L.T("●  录制中"), "ready state visible");
             Send(3, WorkerReason.Point);
-            Send(8, x: x, y: y, ticket: request);
+            Send(8, x: x, y: y, request: request);
         }
         void Bind(int key)
         {
@@ -158,6 +158,66 @@ internal static partial class UiTests
         Send(5, x: 33, y: 44);
         Check(action == new Point(33,44) && points.Items.Count == 0, "explicit action capture bypasses candidates");
         grid.CurrentCell = grid.Rows[0].Cells["number"];
+
+        Call(main, "LoadProfile", new Profile(), null);
+        recordRow.PerformClick();
+        Record(133, 234, Field<int>(main, "nextRequest"));
+        Check(points.Items.Count == 1 && !Field<bool>(main, "dirty") && (int)row.Cells["x"].Value == 0,
+            "record to blank row stages a candidate until a key is bound");
+        Bind(81);
+        var stored = (Profile)typeof(MainForm).GetMethod("GetProfile", BindingFlags.Instance | BindingFlags.NonPublic)
+            .Invoke(main, null);
+        var saved = ProfileStore.Deserialize(ProfileStore.Serialize(stored)).Macros.Single();
+        Check(saved.Key == "Q" && saved.X == 133 && saved.Y == 234 && points.Items.Count == 0,
+            "binding a staged point survives save and reload");
+
+        recordRow.PerformClick();
+        Call(main, "LoadRow", 0, new Macro { Key = "H", X = 871, Y = 111 });
+        Record(10, 20, Field<int>(main, "nextRequest"));
+        Check((int)row.Cells["x"].Value == 871 && points.Items.Count == 1,
+            "replaced row cannot receive an old point");
+        remove.PerformClick();
+        recordRow.PerformClick();
+        row.Cells["x"].Value = 888;
+        Record(11, 12, Field<int>(main, "nextRequest"));
+        Check((int)row.Cells["x"].Value == 888 && points.Items.Count == 1,
+            "edited row keeps its coordinates");
+        remove.PerformClick();
+
+        var other = new Profile { Name = "Second" };
+        other.Macros.Add(new Macro { Key = "B", Enabled = false });
+        Call(main, "BeginRowCapture");
+        Call(main, "LoadProfile", other, null);
+        Send(6, key: 67);
+        Check((string)row.Cells["key"].Value == "B" && !(bool)row.Cells["enabled"].Value &&
+            !Field<bool>(main, "dirty"), "late key cannot edit or enable a different profile");
+        Call(main, "BeginRowCapture");
+        grid.CurrentCell = grid.Rows[1].Cells["number"];
+        Send(6, key: 67);
+        Check((string)row.Cells["key"].Value == "B", "changing selection cancels single-key capture");
+        grid.CurrentCell = row.Cells["number"];
+        Call(main, "BeginRowCapture");
+        Send(3, WorkerReason.CaptureCancelled);
+        Send(6, key: 67);
+        Check((string)row.Cells["key"].Value == "B", "timeout rejects a late key");
+        Call(main, "BeginRowCapture");
+        Send(3, WorkerReason.KeyCapture);
+        Send(6, key: 67);
+        Send(6, key: 68);
+        Check((string)row.Cells["key"].Value == "C" && (bool)row.Cells["enabled"].Value,
+            "single-key capture accepts exactly one result");
+
+        var timer = Field<System.Windows.Forms.Timer>(main, "countdownTimer");
+        timer.Interval = 9000;
+        timer.Start();
+        row.Cells["x"].Value = 812;
+        Check(!timer.Enabled, "editing coordinates cancels countdown");
+        timer.Start();
+        Field<CheckBox>(main, "suppress").Checked = !Field<CheckBox>(main, "suppress").Checked;
+        Check(!timer.Enabled, "changing interception cancels countdown");
+        timer.Start();
+        Call(main, "LoadProfile", new Profile(), null);
+        Check(!timer.Enabled, "loading another profile cancels countdown");
     }
 
     private static void TestBattleWindows(MainForm main, string[] args)
@@ -290,7 +350,15 @@ internal static partial class UiTests
             var list = Field<DataGridView>(dialog, "list");
             Check(list.Rows.Count == 23 && (string)list.Rows[0].Cells["key"].Value == "Ctrl+F9", "all defaults visible");
             SelectRole(dialog, "spam_1");
+            var individual = Field<CheckBox>(dialog, "individual");
+            Input(dialog, "选牌到点击").Text = "0";
+            Input(dialog, "点击到下一轮").Text = "0";
+            individual.Checked = true;
+            Check(!individual.Checked && !Field<BattleSettings>(dialog, "timing").HasOverride("spam_1"),
+                "cannot hide invalid zero shared cycle behind an override");
+            Input(dialog, "点击到下一轮").Text = "16";
             Field<CheckBox>(dialog, "individual").Checked = true;
+            Check(individual.Checked, "repairing shared values allows individual timing");
             Input(dialog, "点击到下一轮").Text = "30";
             Snapshot(dialog, "presets");
             CheckSettingsFields(dialog, 3);

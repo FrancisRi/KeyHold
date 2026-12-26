@@ -38,6 +38,7 @@ internal sealed partial class MainForm
 
     private void LoadRow(int i, Macro macro)
     {
+        RowEdited(i);
         var row = grid.Rows[i];
         row.Tag = macro?.Clone();
         row.SetValues(i + 1, macro?.Enabled ?? false, macro?.Key ?? "", ModeNames[(int)(macro?.Technique ?? Technique.Custom)],

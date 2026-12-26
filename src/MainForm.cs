@@ -63,7 +63,7 @@ namespace KeyHoldMacro
         internal string NextLanguage { get; private set; }
         private bool loading, dirty, closing, drainingWorkerEvents;
         private string currentPath, loadedName;
-        private int captureRow, countdownVersion;
+        private int captureRow = -1, countdownVersion;
         private Point? lastCursor;
         private Rectangle lastDesktop;
         private MacroEditor editing;
@@ -124,11 +124,8 @@ namespace KeyHoldMacro
             Button b = new FluentButton { Text = text, Width = width, Height = 36 };
             b.Click += (sender, args) =>
             {
-                if (countdownTimer.Enabled)
-                {
-                    CancelCountdown();
-                    worker?.Stop(WorkerReason.CancelCountdown);
-                }
+                CancelPendingStart();
+                CancelRowCapture();
                 action(sender, args);
             };
             return b;
@@ -250,8 +247,14 @@ namespace KeyHoldMacro
             grid.Columns.Add(new DataGridViewButtonColumn { Name = "custom", HeaderText = L.T("设置"), FillWeight = 105 });
             foreach (DataGridViewColumn column in grid.Columns) column.SortMode = DataGridViewColumnSortMode.NotSortable;
             grid.Rows.Add(15);
+            grid.CellBeginEdit += (_, _) => { CancelPendingStart(); CancelRowCapture(); };
+            grid.CurrentCellChanged += (_, _) =>
+            {
+                if (captureRow >= 0 && grid.CurrentRow?.Index != captureRow) CancelRowCapture();
+            };
             grid.CellValueChanged += (_, e) =>
             {
+                if (!loading && e.RowIndex >= 0) RowEdited(e.RowIndex);
                 if (!loading && e.RowIndex >= 0 && e.ColumnIndex == mode.Index) UpdateCustom(grid.Rows[e.RowIndex]);
             };
             grid.CellFormatting += (_, e) =>
@@ -275,7 +278,7 @@ namespace KeyHoldMacro
             mapping.Controls.Add(grid, 0, 2); mappingCard.Controls.Add(mapping); settings.Controls.Add(mappingCard, 0, 1);
 
             p = Flow();
-            p.Controls.Add(CreateButton(L.T("录入选中行按键"), delegate { captureRow = SelectedRow(); worker.CaptureKey(); }, 152));
+            p.Controls.Add(CreateButton(L.T("录入选中行按键"), delegate { BeginRowCapture(); }, 152));
             p.Controls.Add(recordRow);
             p.Controls.Add(CreateButton(L.T("编辑选中功能"), delegate { EditMacro(SelectedRow()); }, 168));
             p.Controls.Add(CreateButton(L.T("清空选中行"), delegate
@@ -299,7 +302,8 @@ namespace KeyHoldMacro
             start.Text = L.T("3 秒后启用并最小化"); start.Width = 218; start.Height = 38; start.Margin = new Padding(0, 3, 10, 3);
             start.Click += delegate
             {
-                if (countdownTimer.Enabled) { CancelCountdown(); worker.Stop(WorkerReason.CancelCountdown); return; }
+                if (countdownTimer.Enabled) { CancelPendingStart(); return; }
+                CancelRowCapture();
                 try
                 {
                     if (NeedsConfirmation()) { EditTiming(); return; }
@@ -407,10 +411,14 @@ namespace KeyHoldMacro
         private void HandleWorkerEvent(WorkerEvent e, FeedbackBatch feedback, ref string warning)
         {
             feedback.Add(e.Cue, e.StartVersion);
+            // A queued result or acknowledgement can arrive after another capture
+            // or a profile change. Row captures also check the original target.
+            if (worker != null && (e.Kind is "key" or "preset" or "recorded" or "stopped") &&
+                e.StartVersion != worker.StartVersion) return;
             if (e.Kind == "start")
             {
                 if (e.StartVersion != worker.StartVersion) return;
-                bindingPoint = null; recording = null;
+                captureRow = -1; bindingPoint = null; recording = null;
                 SetRunning(false);
                 CancelCountdown();
                 if (editing != null || settingsOpen || !Native.IsWindowEnabled(Handle)) { worker.Stop(WorkerReason.CloseEditor); return; }
@@ -421,7 +429,7 @@ namespace KeyHoldMacro
             else if (e.Kind == "stopped")
             {
                 CancelCountdown(); SetRunning(false); status.Text = e.Text;
-                if (e.Reason != WorkerReason.KeyCapture) presetEditor?.EndCapture();
+                if (e.Reason != WorkerReason.KeyCapture) { captureRow = -1; presetEditor?.EndCapture(); }
                 if (e.Reason is WorkerReason.F12 or WorkerReason.PresetStop or WorkerReason.CaptureCancelled)
                     actionPoint = null;
                 if (e.Reason == WorkerReason.CancelCountdown) return;
@@ -440,7 +448,7 @@ namespace KeyHoldMacro
             else if (e.Kind == "preset") presetEditor?.Receive(e.Key, e.X);
             else if (e.Kind == "error")
             {
-                recording = null; bindingPoint = null;
+                captureRow = -1; recording = null; bindingPoint = null;
                 presetEditor?.EndCapture();
                 feedback.Clear(); actionPoint = null; CancelCountdown(); SetRunning(false);
                 if (e.Reason == WorkerReason.PhysicalKey)
@@ -467,11 +475,17 @@ namespace KeyHoldMacro
             }
             else if (e.Kind == "key")
             {
-                if (settingsOpen || editing != null || !Enabled) return;
+                int index = captureRow;
+                captureRow = -1;
+                if (index < 0 || settingsOpen || editing != null || !Enabled) return;
                 foreach (KeyValuePair<string, int> k in KeyCatalog.Keys)
-                    if (k.Value == e.Key) { grid.Rows[captureRow].Cells["key"].Value = k.Key; break; }
-                grid.Rows[captureRow].Cells["enabled"].Value = true;
-                status.Text = L.F("第 {0} 行按键已录入。", captureRow + 1);
+                {
+                    if (k.Value != e.Key) continue;
+                    grid.Rows[index].Cells["key"].Value = k.Key;
+                    grid.Rows[index].Cells["enabled"].Value = true;
+                    status.Text = L.F("第 {0} 行按键已录入。", index + 1);
+                    break;
+                }
             }
         }
         private void TickCountdown(object sender, EventArgs args)
@@ -502,6 +516,12 @@ namespace KeyHoldMacro
             lastCursor = point; lastDesktop = desktop;
             cursor.Text = $"X = {x}    Y = {y}     ·     {desktop.Width} × {desktop.Height}";
         }
+        private void CancelPendingStart()
+        {
+            if (!countdownTimer.Enabled) return;
+            CancelCountdown();
+            worker?.Stop(WorkerReason.CancelCountdown);
+        }
         private void CancelCountdown()
         {
             countdownTimer.Stop(); countdownClock.Reset(); start.Text = L.T("3 秒后启用并最小化");
@@ -510,7 +530,7 @@ namespace KeyHoldMacro
         { EmergencyStop(true); }
         private void EmergencyStop(bool confirm)
         {
-            recording = null; bindingPoint = null; actionPoint = null;
+            captureRow = -1; recording = null; bindingPoint = null; actionPoint = null;
             CancelCountdown(); if (worker != null) worker.Stop(WorkerReason.Requested, confirm);
         }
         private void ChangeSound()
@@ -572,7 +592,9 @@ namespace KeyHoldMacro
         }
         private void Changed(object sender, EventArgs e)
         {
-            if (loading) return; dirty = true;
+            if (loading) return;
+            CancelPendingStart();
+            dirty = true;
             RefreshSummary();
             Text = "KeyHold · " + name.Text + " *";
         }
@@ -605,7 +627,11 @@ namespace KeyHoldMacro
         }
         private void LoadProfile(Profile p, string path)
         {
-            p.Validate(); loading = true;
+            p.Validate();
+            CancelPendingStart();
+            CancelRowCapture();
+            if (recording != null || bindingPoint != null) worker?.Stop(WorkerReason.CaptureCancelled);
+            loading = true;
             try
             {
                 name.Text = p.Name; suppress.Checked = p.SuppressKeys; pauseFocus.Checked = p.PauseOnFocusLoss;
