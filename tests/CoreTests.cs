@@ -78,8 +78,25 @@ internal static class CoreTests
         b.SlotKeys[0] = "F8";
         Throws(p.Validate, "reserved hand keys rejected");
         Check(copy.Battle.SlotKeys[0] == "1", "loaded slot keys are independent");
-        p.Macros[0].SkillKey = "A";
-        Throws(p.Macros[0].ValidateActions, "reject the trigger as its own card key");
+        copy.Macros[0].SkillKey = copy.Macros[0].Key;
+        copy.Macros[1].Key = "2";
+        var sameKey = ProfileStore.Deserialize(ProfileStore.Serialize(copy));
+        sameKey.Battle.CheckBinding(sameKey.Macros[1]);
+        Check(sameKey.Macros[0].SkillKey == sameKey.Macros[0].Key && sameKey.Macros[1].Key == "2",
+            "fast play and hand slots accept the trigger as an output");
+        var intervals = sameKey.Battle;
+        intervals.SetIntervals("spam_1", new[] { 8, 24 }, true);
+        var cloned = intervals.Copy();
+        cloned.PresetIntervals["spam_1"][1] = 50;
+        Check(intervals.Intervals("spam_1")[1] == 24, "preset interval drafts are independent");
+        cloned.SetIntervals("spam_1", new[] { 0, 0 }, true);
+        Throws(cloned.Validate, "per-skill zero-delay spin rejected");
+        cloned.PresetIntervals["spam_1"] = new[] { 60001, 3 };
+        Throws(cloned.Validate, "per-skill upper bound checked");
+        cloned.PresetIntervals["spam_1"] = new[] { 5 };
+        Throws(cloned.Validate, "truncated per-skill interval list rejected");
+        cloned.UseSharedIntervals("spam_1");
+        Check(cloned.PresetIntervals == null, "clearing custom timing restores legacy serialization");
     }
 
     private static void TestLanguages()

@@ -19,6 +19,39 @@ internal static partial class UiTests
         }
     }
 
+    private static void CheckSettingsFields(Form dialog, int expected)
+    {
+        var window = (SettingsForm)dialog;
+        var fields = Children(window).OfType<TextBox>().Where(t => t.Visible).ToArray();
+        Check(fields.Length == expected, "visible settings input count");
+        bool original = window.Palette.Dark;
+        foreach (bool dark in new[] { true, false })
+        {
+            window.PreviewTheme(dark);
+            window.Refresh();
+            foreach (var box in fields)
+            {
+                var frame = box.Parent as FluentTextField;
+                Check(frame != null && box.BorderStyle == BorderStyle.None, "no native settings border: " + box.AccessibleName);
+                Check(frame.Parent.ClientRectangle.Contains(frame.Bounds) && frame.ClientRectangle.Contains(box.Bounds),
+                    "input fits its cell: " + box.AccessibleName + " " + frame.Bounds + " in " + frame.Parent.ClientRectangle);
+                Check(box.ForeColor == (box.ReadOnly ? window.Palette.Muted : window.Palette.Text),
+                    "settings text follows theme: " + box.AccessibleName);
+            }
+            var first = fields.First(t => !t.ReadOnly);
+            Check(first.Focus(), "settings input keeps keyboard focus");
+            var border = first.Parent;
+            using var pixels = new Bitmap(border.Width, border.Height);
+            border.DrawToBitmap(pixels, border.ClientRectangle);
+            int x = border.Width / 2;
+            var edge = pixels.GetPixel(x, 0);
+            Check(edge.B > edge.R + 35, "focused field uses blue accent");
+            Check(pixels.GetPixel(x, 2).ToArgb() == window.Palette.Surface.ToArgb(),
+                "only a thin stroke surrounds the input");
+        }
+        window.PreviewTheme(original);
+    }
+
     private static void TestRecording(MainForm main, Action<Form, string> snapshot)
     {
         var grid = Field<DataGridView>(main, "grid");
@@ -150,8 +183,26 @@ internal static partial class UiTests
             using var bitmap = new Bitmap(form.Width, form.Height);
             form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, form.Size));
             bitmap.Save(Path.ChangeExtension(args[0], suffix + ".png"), System.Drawing.Imaging.ImageFormat.Png);
+            if (form is SettingsForm settings)
+            {
+                bool dark = settings.Palette.Dark;
+                settings.PreviewTheme(true);
+                settings.Refresh();
+                settings.DrawToBitmap(bitmap, new Rectangle(Point.Empty, form.Size));
+                bitmap.Save(Path.ChangeExtension(args[0], suffix + "-dark.png"), System.Drawing.Imaging.ImageFormat.Png);
+                settings.PreviewTheme(dark);
+            }
         }
         Snapshot(main, "battle");
+        Call(main, "SetRunning", true);
+        var conflict = KeyboardWorker.Decode(new WorkerNativeEvent {
+            Kind = 4, Reason = (int)WorkerReason.PhysicalKey, Key = 50
+        });
+        object[] conflictArgs = { conflict, new FeedbackBatch(), null };
+        Call(main, "HandleWorkerEvent", conflictArgs);
+        Check(conflictArgs[2] == null && Field<Label>(main, "status").Text == conflict.Text &&
+            Field<Label>(main, "runState").Text == L.T("●  已暂停"),
+            "legacy worker reason 22 never queues a modal warning");
         TestRecording(main, Snapshot);
         Call(main, "LoadProfile", sample, null);
         var actions = Children(main).OfType<Button>().ToArray();
@@ -189,6 +240,13 @@ internal static partial class UiTests
         Open("启动前确认 · 时序", dialog =>
         {
             Snapshot(dialog, "timing");
+            CheckSettingsFields(dialog, 21);
+            var auto = Children(dialog).OfType<CheckBox>().Single(box => box.Text == L.T("自动应用推荐值"));
+            var stage = Input(dialog, "选牌按住");
+            Check(stage.ReadOnly && !stage.TabStop && stage.Enabled, "recommended timing stays readable and locked");
+            auto.Checked = false;
+            Check(!stage.ReadOnly && stage.TabStop && stage.ForeColor == ((SettingsForm)dialog).Palette.Text,
+                "manual timing restores editable colors and tab order");
             Input(dialog, "屏幕刷新率 Hz").Text = "0";
             Confirm(dialog);
             Check(dialog.DialogResult == DialogResult.None, "invalid timing blocked");
@@ -207,6 +265,7 @@ internal static partial class UiTests
             Children(dialog).OfType<Button>().Single(b => b.Text == L.T("右侧预估")).PerformClick();
             Check(int.Parse(Input(dialog, "右 X").Text) > int.Parse(Input(dialog, "左 X").Text), "monitor estimate");
             Snapshot(dialog, "calibration");
+            CheckSettingsFields(dialog, 4);
         });
         Check(!Read().Battle.Calibrated, "cancelled calibration discarded");
         Open("手牌校准", dialog =>
@@ -230,7 +289,12 @@ internal static partial class UiTests
         {
             var list = Field<DataGridView>(dialog, "list");
             Check(list.Rows.Count == 23 && (string)list.Rows[0].Cells["key"].Value == "Ctrl+F9", "all defaults visible");
+            SelectRole(dialog, "spam_1");
+            Field<CheckBox>(dialog, "individual").Checked = true;
+            Input(dialog, "点击到下一轮").Text = "30";
             Snapshot(dialog, "presets");
+            CheckSettingsFields(dialog, 3);
+            SelectRole(dialog, "global_stop");
             Field<TextBox>(dialog, "hotkey").Text = "Ctrl+F10";
             Confirm(dialog);
             Check(dialog.DialogResult == DialogResult.None, "duplicate preset blocked");
@@ -247,5 +311,58 @@ internal static partial class UiTests
         Check(Field<PresetKeys>(main, "presets").Id("skill_1") == 0x451 &&
             !Field<Label>(main, "summary").Text.Contains("1 (W)") && !Field<bool>(main, "dirty"),
             "preset capture frees original key without dirtying profile");
+        Open("预设按键", dialog =>
+        {
+            var list = Field<DataGridView>(dialog, "list");
+            foreach (string digit in new[] { "1", "2" })
+            {
+                int row = Array.IndexOf(PresetKeys.Roles, "spam_" + digit);
+                list.CurrentCell = list.Rows[row].Cells["role"];
+                Field<TextBox>(dialog, "hotkey").Text = digit;
+            }
+            Confirm(dialog);
+        });
+        var edited = Field<PresetKeys>(main, "presets");
+        Check(edited.Id("spam_1") == 49 && edited.Id("spam_2") == 50,
+            "preset dialog accepts 2 to 1 and 3 to 2 in one edit");
+        void SelectRole(Form dialog, string role)
+        {
+            var list = Field<DataGridView>(dialog, "list");
+            list.CurrentCell = list.Rows[Array.IndexOf(PresetKeys.Roles, role)].Cells["role"];
+        }
+        Open("预设按键", dialog =>
+        {
+            SelectRole(dialog, "spam_1");
+            Input(dialog, "点击到下一轮").Text = "0";
+            Confirm(dialog);
+            Check(dialog.DialogResult == DialogResult.None, "reject zero-length repeat in preset editor");
+            Input(dialog, "点击到下一轮").Text = "24";
+            SelectRole(dialog, "spam_2");
+            Check(Input(dialog, "点击到下一轮").Text == "24", "shared timing shown in another skill");
+            SelectRole(dialog, "spam_1");
+            Field<CheckBox>(dialog, "individual").Checked = true;
+            Input(dialog, "选牌到点击").Text = "7";
+            Input(dialog, "点击到下一轮").Text = "30";
+            Check(Field<Label>(dialog, "sequence").Text.Contains("37 ms"), "live combined delay");
+            Snapshot(dialog, "preset-gaps");
+            SelectRole(dialog, "card_3");
+            Input(dialog, "点击到 Esc").Text = "19";
+            Confirm(dialog);
+        });
+        var saved = Read().Battle;
+        Check(saved.Intervals("spam_1").SequenceEqual(new[] { 7, 30 }) && saved.RepeatCycleMs == 24 &&
+            saved.OpenEscMs == 19 && Field<bool>(main, "dirty"), "timing changes mark current profile dirty");
+        Open("预设按键", dialog =>
+        {
+            SelectRole(dialog, "spam_1");
+            var custom = Field<CheckBox>(dialog, "individual");
+            Check(custom.Checked && Input(dialog, "选牌到点击").Text == "7", "reopen custom timing");
+            custom.Checked = false;
+            Check(Input(dialog, "点击到下一轮").Text == "24", "turn off override to follow group");
+            Field<Button>(dialog, "resetTiming").PerformClick();
+            Check(Input(dialog, "点击到下一轮").Text == "16", "reset just this timing group");
+        });
+        Check(Read().Battle.Intervals("spam_1")[1] == 30 && Read().Battle.RepeatCycleMs == 24,
+            "cancel discards reset and override changes");
     }
 }

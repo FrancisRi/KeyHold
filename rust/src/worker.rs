@@ -30,7 +30,7 @@ pub(crate) enum Reason {
     PointBinding = 16,
     Empty = 20,
     NeedsRelease = 21,
-    PhysicalKey = 22,
+    // 22 was the physical-key conflict error in older workers.
     Mouse = 23,
     Keyboard = 24,
     DisplayChanged = 25,
@@ -64,10 +64,6 @@ impl Event {
         event.reason = match error {
             Error::Empty => Reason::Empty,
             Error::NeedsRelease => Reason::NeedsRelease,
-            Error::PhysicalKey(key) => {
-                event.key = key as i32;
-                Reason::PhysicalKey
-            }
             Error::Mouse(code) => {
                 event.os_error = code;
                 Reason::Mouse

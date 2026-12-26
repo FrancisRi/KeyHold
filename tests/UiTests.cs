@@ -252,6 +252,8 @@ internal static partial class UiTests
     private static void CheckNumberThemes(MacroEditor editor)
     {
         NumericUpDown number = Field<NumericUpDown>(editor, "mainDuration");
+        Check(number.Parent is FluentTextField && number.BorderStyle == BorderStyle.None,
+            "numeric input uses the themed field border");
         foreach (bool dark in new bool[] { true, false })
         {
             editor.PreviewTheme(dark); editor.Refresh(); Application.DoEvents();
@@ -329,6 +331,21 @@ internal static partial class UiTests
         Check(Plan(32).Single().Key == 27 && Plan(40)[0].Gap == 16 && Plan(38)[0].Gap == 50, "pause presets");
         Check(Plan(5).Single().Key == 65 && Plan(6).Single().Key == 83 && Plan(2)[0].Kind == 11 &&
             Plan(2)[0].Gap == 16 && Plan(2)[1].Kind == 8, "mouse defaults");
+        var timing = new BattleSettings();
+        timing.SetIntervals("spam_1", new[] { 5, 22 }, true);
+        timing.SetIntervals("spam_2", new[] { 4, 12 }, false);
+        timing.SetIntervals("card_1", new[] { 45, 6, 7 }, true);
+        timing.SetIntervals("frame_fast", new[] { 13 }, false);
+        timing.SetIntervals("frame_slow", new[] { 37 }, false);
+        timing.SetIntervals("click_spam", new[] { 30 }, false);
+        var persisted = ProfileStore.Deserialize(ProfileStore.Serialize(new Profile { Battle = timing }));
+        snapshot = new WorkerSnapshot(persisted, keys);
+        Check(Plan(50)[0].Gap == 5 && Plan(50)[1].Gap == 22 && Plan(51)[0].Gap == 4 && Plan(54)[1].Gap == 12,
+            "individual and shared repeat gaps compiled after profile round trip");
+        Check(Plan(65).Select(s => s.Gap).SequenceEqual(new[] { 45, 6, 7, 0 }) && Plan(83)[0].Gap == 10,
+            "independent opening gaps");
+        Check(Plan(2)[0].Gap == 30 && Plan(40)[0].Gap == 13 && Plan(38)[0].Gap == 37,
+            "mouse and frame timings");
         profile.Macros.Add(new Macro { Key = "E", Technique = Technique.HandTarget });
         Check(new WorkerSnapshot(profile, keys).Bindings.Length == 21, "conflicting row skipped before calibration");
         keys.Presets["skill_2"].Enabled = false;
@@ -357,16 +374,26 @@ internal static partial class UiTests
         Invalid("skill_1", "VK01");
         Invalid("skill_1", "F12");
         Invalid("skill_1", "Ctrl+Ctrl+b");
-        Invalid("skill_1", "1");
+        Invalid("skill_1", "2");
+        Invalid("pause", "Esc");
         Invalid("record", "MButton");
         Invalid("global_stop", null);
         string path = Path.Combine(AppContext.BaseDirectory, "test-keys.json");
         try
         {
             keys.Presets["auto"].Hotkey = "=Ctrl+XButton1";
+            keys.Presets["spam_1"].Hotkey = "1";
+            keys.Presets["spam_2"].Hotkey = "2";
             keys.Save(path);
             keys.Save(path, new BattleSettings { FastEscMs = 19, MouseCycleMs = 57, RepeatCycleMs = 25 });
             var read = PresetKeys.Read(path);
+            var moved = new WorkerSnapshot(persisted, read);
+            Check(moved.Steps[moved.Bindings.Single(b => b.Key == 49).First].Gap == 5,
+                "custom timing follows the preset when rebound");
+            snapshot = new WorkerSnapshot(new Profile(), read);
+            Check(read.Id("spam_1") == 49 && read.Id("spam_2") == 50 &&
+                Plan(49)[0].Key == 49 && Plan(50)[0].Key == 50,
+                "same-key skill repeats save, reload and compile to the requested digits");
             var b = read.ReadTiming(new BattleSettings { KeyHoldMs = 88, Left = 100, Right = 200, Bottom = 50 });
             Check(read.Id("auto") == 0x1105 && b.FastEscMs == 19 && b.MouseCycleMs == 57 && b.RepeatCycleMs == 25 &&
                 b.Left == 100 && b.KeyHoldMs == 88, "preset overwrite and independent timing import");

@@ -49,9 +49,11 @@ namespace KeyHoldMacro
             options.Controls.Add(durationCaption, 1, 0); options.Controls.Add(FluentUi.Text(L.T("到后置动作间隔 ms"), 9.5F, true), 2, 0);
             mode.DropDownStyle = ComboBoxStyle.DropDownList; mode.FlatStyle = FlatStyle.Flat; mode.Width = 260; mode.Margin = new Padding(0, 3, 18, 0);
             mode.Items.AddRange(new object[] { L.T("持续按住，随松键释放"), L.T("单次点击") }); mode.SelectedIndex = macro.MouseMode == "Click" ? 1 : 0;
-            mainDuration.Value = macro.MainDurationMs; mainDuration.Width = 130; mainDuration.Margin = new Padding(0, 3, 18, 0);
-            mainGap.Value = macro.AfterMainDelayMs; mainGap.Width = 130; mainGap.Margin = new Padding(0, 3, 0, 0);
-            options.Controls.Add(mode, 0, 1); options.Controls.Add(mainDuration, 1, 1); options.Controls.Add(mainGap, 2, 1);
+            mainDuration.Value = macro.MainDurationMs;
+            mainGap.Value = macro.AfterMainDelayMs;
+            options.Controls.Add(mode, 0, 1);
+            options.Controls.Add(new FluentTextField(mainDuration) { Width = 130, Margin = new Padding(0, 3, 18, 0) }, 1, 1);
+            options.Controls.Add(new FluentTextField(mainGap) { Width = 130, Margin = new Padding(0, 3, 0, 0) }, 2, 1);
             modeHelp.Dock = DockStyle.Fill; modeHelp.Tag = "muted"; modeHelp.Font = FluentUi.Font(9F, FontStyle.Regular);
             options.Controls.Add(modeHelp, 0, 2); options.SetColumnSpan(modeHelp, 3); mainCard.Controls.Add(options); root.Controls.Add(mainCard, 0, 1);
 
@@ -93,7 +95,7 @@ namespace KeyHoldMacro
                 : L.T("没有前置延迟，无需设置短按点击时长。实际按住多久由实体松键决定。");
         }
         private static NumericUpDown Number(int minimum)
-        { return new NumericUpDown { Minimum = minimum, Maximum = 60000, Width = 130, BorderStyle = BorderStyle.FixedSingle }; }
+        { return new NumericUpDown { Minimum = minimum, Maximum = 60000 }; }
         private static Label Caption(string text)
         { return FluentUi.Text(text, 9.5F, true); }
         private static Button Button(string text, EventHandler click, int width)

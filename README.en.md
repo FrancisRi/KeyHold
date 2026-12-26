@@ -15,6 +15,7 @@ KeyHold uses WinForms on .NET Framework 4.8 and a Rust worker for the macro engi
 - Battle macros include fast play, skill repeat, pinned points, click and return, frame pause, play from pause and hand targeting. Import the [example profile](examples/battle.json), review timing and use F6 to capture the hand’s top left and bottom right corners. Capture the release target separately. Fast play uses four stages based on refresh rate with VSync or game FPS plus a 20% frame-time margin without it. Battle settings use profile version 3.
 
 - Named profiles with up to 15 single-key macros and JSON import/export.
+- To adjust the default 2 key only, open **Preset keys**, select **Skill repeat 1**, enable **Custom timing**, and edit **Click to next cycle**. Apply and save the profile.
 - A newer macro key takes over a continuous mouse hold by moving the cursor. Releasing the older key does not interrupt it.
 - Up to 10 before-actions and 10 after-actions per key: key taps, coordinate clicks and moves, with independent durations and gaps.
 - Main action modes: Hold until key release or Single click. A quick tap completes a finite personalized sequence.
@@ -29,7 +30,7 @@ KeyHold uses WinForms on .NET Framework 4.8 and a Rust worker for the macro engi
 
 ## Download and use
 
-Download the [KeyHold v0.6.0 lightweight portable ZIP for Windows x64](https://github.com/FrancisRi/KeyHold/releases/download/v0.6.0/KeyHold-v0.6.0-win-x64.zip). Release notes and SHA-256 checksums are available in [Releases](https://github.com/FrancisRi/KeyHold/releases).
+Download the [KeyHold v0.6.1 lightweight portable ZIP for Windows x64](https://github.com/FrancisRi/KeyHold/releases/download/v0.6.1/KeyHold-v0.6.1-win-x64.zip). Release notes and SHA-256 checksums are available in [Releases](https://github.com/FrancisRi/KeyHold/releases).
 
 Requires Windows 11 x64. Extract the complete ZIP and run `KeyHold.exe` from that folder. The lightweight edition uses the system .NET Framework 4.8 or 4.8.1. Use a new directory so the old runtimes do not take up space.
 
@@ -46,7 +47,7 @@ Requires Windows 11 x64. Extract the complete ZIP and run `KeyHold.exe` from tha
 | F8 | Start / pause |
 | F12 | Emergency stop and release |
 
-F6, F8 and F12 are reserved. If F6 still writes directly to a row, download v0.6.0 again and extract it into a new folder. Double-click the tray icon to reopen settings and pause macros.
+F6, F8 and F12 are reserved. If F6 still writes directly to a row, download v0.6.1 and extract it into a new folder. Double-click the tray icon to reopen settings and pause macros.
 
 **+ Record** also starts capture. Each recording intercepts one left click. Press Esc or F12 to cancel. Candidates stay in the current window until applied or removed. Closing the app or switching languages clears them. **Record to row** updates the selected coordinate row directly. Save the profile to keep applied points.
 

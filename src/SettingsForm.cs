@@ -83,12 +83,18 @@ internal class SettingsForm : FluentWindow
         body.Controls.Add(row, 0, index);
     }
 
+    protected static Control Framed(Control field) => field is TextBox box
+        ? new FluentTextField(box) { Margin = new Padding(3, 1, 3, 1), Anchor = AnchorStyles.Left | AnchorStyles.Right }
+        : field;
+
     protected static Control WithLabel(Control field)
     {
         var group = new FluentTableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = Padding.Empty };
+        group.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         group.RowStyles.Add(new RowStyle(SizeType.Absolute, 23));
         group.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         group.Controls.Add(Info(field.AccessibleName), 0, 0);
+        field = Framed(field);
         field.Anchor = AnchorStyles.Left | AnchorStyles.Right;
         group.Controls.Add(field, 0, 1);
         return group;
@@ -144,7 +150,11 @@ internal sealed class BattleDialog : SettingsForm
         {
             if (resetting) return;
             bool automatic = auto.Checked;
-            foreach (var box in stages) box.Enabled = !automatic;
+            foreach (var box in stages)
+            {
+                box.ReadOnly = automatic;
+                box.TabStop = !automatic;
+            }
             if (!int.TryParse(hz.Text, out int h) || !int.TryParse(fps.Text, out int f)
                 || h is < 30 or > 1000 || f is < 30 or > 1000)
             {

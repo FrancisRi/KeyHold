@@ -21,7 +21,6 @@ pub(crate) type Result<T> = std::result::Result<T, Error>;
 pub(crate) enum Error {
     Empty,
     NeedsRelease,
-    PhysicalKey(Key),
     Mouse(u32),
     Keyboard(u32),
     DisplayChanged,
@@ -234,9 +233,16 @@ impl Engine {
         Ok(())
     }
 
+    fn needs_key_down(&self, out: &impl Output, vk: Key) -> bool {
+        // An intercepted down belongs to this hook until its matching up.
+        // Keep tracking it for repeats, but it did not press the key in Windows.
+        // For a passthrough key already held, leave the matching up to its owner.
+        self.swallowed[vk] || !(self.down[vk] || out.is_down(vk))
+    }
+
     fn pulse(&mut self, out: &mut impl Output, vk: Key) -> Result<()> {
-        if self.down[vk] || out.is_down(vk) {
-            return Err(Error::PhysicalKey(vk));
+        if !self.needs_key_down(out, vk) {
+            return Ok(());
         }
         self.held_key = Some(vk);
         out.pulse_key(vk)?;
@@ -343,12 +349,12 @@ impl Engine {
                     false
                 }
                 Kind::Tap(vk) => {
-                    if self.down[vk] || out.is_down(vk) {
-                        return Err(Error::PhysicalKey(vk));
+                    if self.needs_key_down(out, vk) {
+                        // Track the output before calling the OS: it can partially succeed.
+                        self.held_key = Some(vk);
+                        out.press_key(vk)?;
                     }
-                    // Track the output before calling the OS: it can partially succeed.
-                    self.held_key = Some(vk);
-                    out.press_key(vk)?;
+                    // Keep the configured hold and gap even when the key was already down.
                     true
                 }
                 Kind::Click(point) | Kind::Hold(point)
@@ -440,11 +446,16 @@ impl Engine {
             return Ok(false);
         }
         let mods = self.modifiers();
-        let Some(&binding) = self
+        let binding = self
             .bindings
             .keys()
             .find(|&&id| matches_chord(id, key, mods))
-        else {
+            .copied();
+        if self.held_key == Some(key) && (binding.is_none() || !self.suppress) {
+            // A physical down reaching Windows during a timed tap takes over its up.
+            self.held_key = None;
+        }
+        let Some(binding) = binding else {
             return Ok(false);
         };
         if self.suppress {

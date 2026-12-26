@@ -152,10 +152,10 @@ internal static class SequenceTests
         f.Keys.FailRelease = false; f.Engine.Stop(); check(!f.Engine.NeedsRelease, "keyboard release cleanup can be retried");
 
         f = new SequenceFixture(p); f.Engine.KeyEvent(49, true);
-        throws(delegate { f.Engine.KeyEvent(69, true); }, "a physically held target key is not synthetically tapped");
+        check(f.Engine.KeyEvent(69, true) && f.Engine.Enabled, "physical overlap does not stop an active profile");
         check(f.Mouse.Events.Count == 0, "physical key ownership is preserved without synthetic key-up");
         f = new SequenceFixture(p); f.Keys.PhysicalDown = true;
-        throws(delegate { f.Engine.KeyEvent(69, true); }, "native keyboard-state collision is rejected");
+        check(f.Engine.KeyEvent(69, true) && f.Engine.Enabled, "native keyboard-state overlap keeps the sequence active");
         check(f.Mouse.Events.Count == 0, "native key collision does not create an owned key latch");
 
         p = Profile(); p.Macros[0].AfterMainDelayMs = 0; p.Macros[0].AfterActions.Add(new MacroAction { Key = "1" });

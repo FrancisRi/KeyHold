@@ -115,8 +115,10 @@ namespace KeyHoldMacro
                 {
                     int vk = KeyCatalog.Keys[action.Key];
                     if (keyboard == null) throw new InvalidOperationException(L.T("当前输入输出不支持键盘动作。"));
-                    if (down.Contains(vk) || keyboard.IsDown(vk)) throw new InvalidOperationException(L.F("待点按的 {0} 键正被实体键盘按住，请先松开。", action.Key));
-                    heldKeyboardKey = vk; keyboard.Press(vk);
+                    if (swallowed.Contains(vk) || !(down.Contains(vk) || keyboard.IsDown(vk)))
+                    {
+                        heldKeyboardKey = vk; keyboard.Press(vk);
+                    }
                     finishingTap = true; gap = action.DelayAfterMs; due = now() + action.DurationMs;
                     return;
                 }
@@ -161,7 +163,10 @@ namespace KeyHoldMacro
             }
             if (!down.Add(vk)) return swallowed.Contains(vk); // Ignore OS auto-repeat.
             Macro m;
-            if (!Enabled || !bindings.TryGetValue(vk, out m)) return false;
+            if (!Enabled) return false;
+            bool bound = bindings.TryGetValue(vk, out m);
+            if (heldKeyboardKey == vk && (!bound || !Suppress)) heldKeyboardKey = 0;
+            if (!bound) return false;
             if (Suppress) swallowed.Add(vk);
             try
             {

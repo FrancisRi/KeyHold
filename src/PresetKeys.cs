@@ -155,13 +155,9 @@ internal sealed class PresetKeys
             foreach (var other in used)
                 if (PresetChord.Overlaps(id, other.Value))
                     throw new ArgumentException(L.F("预设按键冲突：{0} / {1}", Label(other.Key), Label(role)));
-            if (!Global(role))
-            {
-                var action = ActionFor(role);
-                if ((action.SkillKey != null && vk == KeyCatalog.Keys[action.SkillKey]) ||
-                    (vk == 27 && action.Technique is Technique.Pause or Technique.FrameFast or Technique.FrameSlow or Technique.PausePlay))
-                    throw new ArgumentException(L.F("触发键与输出按键相同：{0}", Label(role)));
-            }
+            if (vk == 27 && !Global(role) &&
+                ActionFor(role).Technique is Technique.Pause or Technique.FrameFast or Technique.FrameSlow or Technique.PausePlay)
+                throw new ArgumentException(L.T("暂停动作的触发键不能是 Escape。"));
             used.Add(role, id);
         }
         ReadTiming(null);

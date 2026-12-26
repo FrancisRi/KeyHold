@@ -41,6 +41,64 @@ public sealed class BattleSettings
     public int OpenKeyMs { get; set; } = 10;
     public int OpenClickMs { get; set; }
     public int OpenEscMs { get; set; }
+    // Profile-local exceptions to the BAauto group intervals. The array follows
+    // the action order (key/click/next or Esc/key/click/Esc), independent of rebinding.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, int[]> PresetIntervals { get; set; }
+
+    internal static bool CanOverride(string role) =>
+        role.Length == 6 && role[5] is >= '1' and <= '5' &&
+        (role.StartsWith("spam_", StringComparison.Ordinal) || role.StartsWith("card_", StringComparison.Ordinal));
+
+    internal bool HasOverride(string role) => PresetIntervals?.ContainsKey(role) == true;
+
+    internal int[] Intervals(string role)
+    {
+        if (HasOverride(role)) return (int[])PresetIntervals[role].Clone();
+        return role switch
+        {
+            "frame_fast" => new[] { FastEscMs },
+            "frame_slow" => new[] { SlowEscMs },
+            "click_spam" => new[] { MouseCycleMs },
+            _ when role.StartsWith("spam_") => new[] { RepeatClickMs, RepeatCycleMs },
+            _ when role.StartsWith("card_") => new[] { OpenKeyMs, OpenClickMs, OpenEscMs },
+            _ => Array.Empty<int>()
+        };
+    }
+
+    internal void UseSharedIntervals(string role)
+    {
+        if (PresetIntervals?.Remove(role) == true && PresetIntervals.Count == 0) PresetIntervals = null;
+    }
+
+    internal void SetIntervals(string role, int[] values, bool individual)
+    {
+        if (individual && CanOverride(role))
+        {
+            (PresetIntervals ??= new())[role] = (int[])values.Clone();
+            return;
+        }
+        switch (role)
+        {
+            case "frame_fast": FastEscMs = values[0]; break;
+            case "frame_slow": SlowEscMs = values[0]; break;
+            case "click_spam": MouseCycleMs = values[0]; break;
+            default:
+                if (role.StartsWith("spam_")) (RepeatClickMs, RepeatCycleMs) = (values[0], values[1]);
+                else if (role.StartsWith("card_")) (OpenKeyMs, OpenClickMs, OpenEscMs) = (values[0], values[1], values[2]);
+                break;
+        }
+    }
+
+    internal BattleSettings ForPreset(string role)
+    {
+        if (!HasOverride(role)) return this;
+        var result = (BattleSettings)MemberwiseClone();
+        result.PresetIntervals = null;
+        result.SetIntervals(role, PresetIntervals[role], false);
+        return result;
+    }
+
     public int TargetDownMs { get; set; }
     public int TargetHoldMs { get; set; } = 16;
     public int TargetReturnMs { get; set; } = 16;
@@ -68,6 +126,11 @@ public sealed class BattleSettings
     {
         var b = (BattleSettings)MemberwiseClone();
         b.SlotKeys = (string[])SlotKeys.Clone();
+        if (PresetIntervals != null)
+        {
+            b.PresetIntervals = new();
+            foreach (var pair in PresetIntervals) b.PresetIntervals.Add(pair.Key, (int[])pair.Value.Clone());
+        }
         return b;
     }
 
@@ -92,6 +155,17 @@ public sealed class BattleSettings
             if (ms is < 0 or > 60000) throw new ArgumentException(L.T("动作间隔须为 0～60000 ms。"));
         if (RepeatClickMs == 0 && RepeatCycleMs == 0)
             throw new ArgumentException(L.T("技能连点的两段间隔不能同时为 0。"));
+        if (PresetIntervals != null)
+            foreach (var pair in PresetIntervals)
+            {
+                int[] gaps = pair.Value;
+                bool spam = pair.Key.StartsWith("spam_");
+                if (!CanOverride(pair.Key) || gaps == null || gaps.Length != (spam ? 2 : 3) ||
+                    Array.Exists(gaps, gap => gap is < 0 or > 60000))
+                    throw new ArgumentException(L.F("无效的预设时序：{0}", pair.Key));
+                if (spam && gaps[0] == 0 && gaps[1] == 0)
+                    throw new ArgumentException(L.T("技能连点的两段间隔不能同时为 0。"));
+            }
         if (Slots is not (3 or 5) || SlotKeys == null || SlotKeys.Length != 5 ||
             Array.Exists(SlotKeys, key => !KeyCatalog.TryGet(key, out _)) ||
             new HashSet<string>(new ArraySegment<string>(SlotKeys, 0, Slots)).Count != Slots)
@@ -104,12 +178,8 @@ public sealed class BattleSettings
 
     public void CheckBinding(Macro macro)
     {
-        if (macro.Technique == Technique.HandTarget)
-        {
-            if (!Calibrated) throw new ArgumentException(L.T("启用手牌定点前，请先校准手牌区。"));
-            if (Array.IndexOf(SlotKeys, macro.Key, 0, Slots) >= 0)
-                throw new ArgumentException(L.T("选牌键不能与本行触发键相同。"));
-        }
+        if (macro.Technique == Technique.HandTarget && !Calibrated)
+            throw new ArgumentException(L.T("启用手牌定点前，请先校准手牌区。"));
         if (macro.Key == "Escape" && macro.Technique is Technique.Pause or Technique.PausePlay or Technique.FrameFast or Technique.FrameSlow)
             throw new ArgumentException(L.T("暂停动作的触发键不能是 Escape。"));
     }

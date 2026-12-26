@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Linq;
+using System.Text.Json;
 using System.Windows.Forms;
 
 namespace KeyHoldMacro;
@@ -56,6 +58,13 @@ internal sealed partial class MainForm
         private readonly CheckBox enabled = new FluentToggle { Text = L.T("已启用") };
         private readonly CheckBox exact = new FluentToggle { Text = L.T("精确匹配修饰键") };
         private readonly Button capture;
+        private readonly CheckBox individual = new FluentToggle { Text = L.T("仅本项独立时序") };
+        private readonly Label[] captions = { Info(""), Info(""), Info("") };
+        private readonly TextBox[] gaps = Enumerable.Range(0, 3).Select(_ => new TextBox { MaxLength = 6 }).ToArray();
+        private readonly Label instant = Info("");
+        private readonly Label sequence = Info("");
+        private readonly Button resetTiming;
+        private BattleSettings timing;
         private PresetKeys draft;
         private bool updating, capturing, imported;
         private string Role => PresetKeys.Roles[list.CurrentCell?.RowIndex ?? 0];
@@ -65,9 +74,11 @@ internal sealed partial class MainForm
         {
             owner = window;
             draft = owner.presets.Copy();
+            timing = owner.battle?.Copy() ?? new BattleSettings();
             FluentUi.ConfigureGrid(list);
             list.Columns.Add("role", L.T("功能"));
             list.Columns.Add("key", L.T("触发按键"));
+            list.Columns.Add("time", L.T("动作间隔 (ms)"));
             list.Columns.Add("enabled", L.T("启用"));
             foreach (DataGridViewColumn column in list.Columns) column.SortMode = DataGridViewColumnSortMode.NotSortable;
             list.Columns["enabled"].FillWeight = 45;
@@ -88,11 +99,38 @@ internal sealed partial class MainForm
             });
             var import = Command("导入按键和时序", () => PickFile(true));
             var export = Command("导出按键和时序", () => PickFile(false));
-            AddRow(38, Info(L.T("按键由所有配置共用。急停和录制点位在暂停时也有效。")));
-            AddRow(354, list);
-            AddRow(46, hotkey, capture);
-            AddRow(44, enabled, exact);
-            AddRow(44, reset, restore);
+            resetTiming = Command("恢复默认间隔", () =>
+            {
+                timing.SetIntervals(Role, new BattleSettings().Intervals(Role), individual.Checked);
+                LoadSelected();
+            });
+            individual.CheckedChanged += (_, _) =>
+            {
+                if (updating) return;
+                if (individual.Checked) timing.SetIntervals(Role, timing.Intervals(Role), true);
+                else timing.UseSharedIntervals(Role);
+                LoadSelected();
+            };
+            AddRow(40, Info(L.T("按键全局共用。间隔属于当前配置，应用后请保存配置。* 表示独立时序。")));
+            AddRow(268, list);
+            AddRow(46, Framed(hotkey), capture);
+            AddRow(44, enabled, exact, individual);
+            var panel = new FluentTableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 2 };
+            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 23));
+            panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            for (int i = 0; i < gaps.Length; i++)
+            {
+                panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / gaps.Length));
+                panel.Controls.Add(captions[i], i, 0);
+                panel.Controls.Add(Framed(gaps[i]), i, 1);
+                gaps[i].TextChanged += (_, _) => EditGaps();
+            }
+            var details = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
+            details.Controls.Add(panel);
+            details.Controls.Add(instant);
+            AddRow(63, details);
+            AddRow(34, sequence);
+            AddRow(44, reset, restore, resetTiming);
             AddRow(44, import, export);
             list.CurrentCellChanged += (_, _) => { if (!updating && list.CurrentCell != null) LoadSelected(); };
             FormClosing += (_, _) => CancelCapture();
@@ -110,8 +148,69 @@ internal sealed partial class MainForm
             string text = Selected.Hotkey ?? "";
             exact.Checked = text.StartsWith("=", StringComparison.Ordinal);
             hotkey.Text = exact.Checked ? text.Substring(1) : text;
+            individual.Visible = BattleSettings.CanOverride(Role);
+            individual.Checked = timing.HasOverride(Role);
+            var values = timing.Intervals(Role);
+            instant.Visible = values.Length == 0;
+            if (values.Length == 0)
+            {
+                instant.BringToFront();
+                instant.Text = Role switch
+                {
+                    "global_stop" => L.T("按下立即停止所有宏，释放程序按住的键和鼠标。暂停时也有效。"),
+                    "record" => L.T("按一次记录当前光标位置，无需点击。"),
+                    "pause" => L.F("单次点按 {0}", "Esc"),
+                    "auto" => L.F("单次点按 {0}", "A"),
+                    "speed" => L.F("单次点按 {0}", "S"),
+                    _ => L.F("单次点按 {0}", Role[Role.Length - 1])
+                };
+            }
+            resetTiming.Enabled = values.Length != 0;
+            string[] labels = Role switch
+            {
+                "frame_fast" => new[] { "快 · Esc 间隔" },
+                "frame_slow" => new[] { "慢 · Esc 间隔" },
+                "click_spam" => new[] { "鼠标连点间隔" },
+                _ when Role.StartsWith("spam_") => new[] { "选牌到点击", "点击到下一轮" },
+                _ when Role.StartsWith("card_") => new[] { "Esc 到选牌", "选牌到点击", "点击到 Esc" },
+                _ => Array.Empty<string>()
+            };
+            for (int i = 0; i < gaps.Length; i++)
+            {
+                gaps[i].Parent.Visible = captions[i].Visible = i < values.Length;
+                gaps[i].AccessibleName = i < labels.Length ? L.T(labels[i]) : "";
+                captions[i].Text = gaps[i].AccessibleName + " (ms)";
+                gaps[i].Text = i < values.Length && values[i] >= 0 ? values[i].ToString() : "";
+            }
             updating = false;
             Changed();
+        }
+
+        private void EditGaps()
+        {
+            if (updating) return;
+            var values = timing.Intervals(Role);
+            for (int i = 0; i < values.Length; i++)
+                values[i] = int.TryParse(gaps[i].Text, out int ms) && ms is >= 0 and <= 60000 ? ms : -1;
+            timing.SetIntervals(Role, values, individual.Checked);
+            Changed();
+        }
+
+        private string SequenceText()
+        {
+            var v = timing.Intervals(Role);
+            if (v.Any(ms => ms < 0)) return L.T("动作间隔须为 0～60000 ms。");
+            char key = Role[Role.Length - 1];
+            return Role switch
+            {
+                "frame_fast" or "frame_slow" => $"Esc → {v[0]} ms → Esc",
+                "click_spam" => L.F("左键 → {0} ms → 下一轮，松开停止", v[0]),
+                _ when Role.StartsWith("spam_") =>
+                    L.F("{0} → {1} ms → 左键 → {2} ms → 下一轮，共 {3} ms，松开停止", key, v[0], v[1], v[0] + v[1]),
+                _ when Role.StartsWith("card_") =>
+                    L.F("Esc → {0} ms → {1} → {2} ms → 左键 → {3} ms → Esc", v[0], key, v[1], v[2]),
+                _ => L.T("本项没有可调的动作间隔。")
+            };
         }
 
         private void Changed()
@@ -125,21 +224,24 @@ internal sealed partial class MainForm
                 var item = draft.Presets[PresetKeys.Roles[i]];
                 list.Rows[i].Cells["key"].Value = item.Hotkey ?? "—";
                 list.Rows[i].Cells["enabled"].Value = L.T(item.Enabled ? "已启用" : "已停用");
+                string role = PresetKeys.Roles[i];
+                var values = timing.Intervals(role);
+                list.Rows[i].Cells["time"].Value = values.Length == 0 ? "—" :
+                    string.Join(" / ", values.Select(ms => ms < 0 ? "?" : ms.ToString())) +
+                    (timing.HasOverride(role) ? " *" : "");
             }
+            sequence.Text = SequenceText();
             try
             {
                 draft.Validate();
-                Message.Text = imported ? L.T("应用后将更新当前配置的 BAauto 时序。") : Role switch
+                timing.Validate();
+                Message.Text = imported ? L.T("应用后将更新当前配置的 BAauto 时序。") :
+                    individual.Checked ? L.T("仅修改本项，取消勾选可恢复共用间隔。") :
+                    BattleSettings.CanOverride(Role) ? L.T("同类动作共用间隔，勾选后可单独调整。") : Role switch
                 {
-                    "record" => L.T("在目标窗口按快捷键，15 秒内单击左键，坐标写入选中行。"),
-                    "global_stop" => L.T("支持 Ctrl、Shift、Alt、Win 组合键。F6、F8、F12 保留。"),
-                    "pause" => "Esc",
-                    "frame_fast" or "frame_slow" => "Esc → Esc",
-                    "auto" => "A", "speed" => "S",
+                    "frame_fast" or "frame_slow" => L.T("按一次执行两次 Esc。"),
                     "click_spam" => L.T("按住重复点击鼠标左键。"),
-                    _ when Role.StartsWith("skill_") => L.F("单次点按 {0}", Role[Role.Length - 1]),
-                    _ when Role.StartsWith("spam_") => L.F("按住重复 {0} → 左键", Role[Role.Length - 1]),
-                    _ => L.F("Esc → {0} → 左键 → Esc", Role[Role.Length - 1])
+                    _ => L.T("F6、F8、F12 为保留键。")
                 };
             }
             catch (ArgumentException ex) { Message.Text = ex.Message; }
@@ -194,18 +296,21 @@ internal sealed partial class MainForm
             {
                 using FileDialog picker = import ? new OpenFileDialog() : new SaveFileDialog { FileName = "baauto-keys.json" };
                 picker.Filter = L.T("JSON 配置 (*.json)|*.json");
-                if (!import) draft.Validate();
+                if (!import) { draft.Validate(); timing.Validate(); }
                 if (picker.ShowDialog(this) != DialogResult.OK) return;
                 if (import)
                 {
-                    draft = PresetKeys.Read(picker.FileName);
+                    var keys = PresetKeys.Read(picker.FileName);
+                    timing = keys.ReadTiming(owner.battle);
+                    draft = keys;
                     imported = true;
                     LoadSelected();
                 }
                 else
                 {
-                    draft.Save(picker.FileName, imported ? null : owner.battle ?? new BattleSettings());
-                    Message.Text = L.T("配置已导出。");
+                    draft.Save(picker.FileName, timing);
+                    Message.Text = timing.PresetIntervals == null ? L.T("配置已导出。") :
+                        L.T("已导出共用间隔。独立时序请随主配置导出。");
                 }
             }
             catch (Exception ex) { Message.Text = ex.Message; }
@@ -217,7 +322,8 @@ internal sealed partial class MainForm
             try
             {
                 draft.Validate();
-                var settings = imported ? draft.ReadTiming(owner.battle) : null;
+                timing.Validate();
+                bool changed = JsonSerializer.Serialize(timing) != JsonSerializer.Serialize(owner.battle ?? new BattleSettings());
                 if (!owner.previewOnly)
                 {
                     Directory.CreateDirectory(Path.GetDirectoryName(PresetPath));
@@ -225,13 +331,13 @@ internal sealed partial class MainForm
                     owner.worker.SetPresets(draft);
                 }
                 owner.presets = draft;
-                if (settings != null)
+                if (changed)
                 {
-                    owner.battle = settings;
+                    owner.battle = timing;
                     owner.Changed(this, EventArgs.Empty);
                 }
                 owner.RefreshSummary();
-                owner.status.Text = L.T("预设按键已保存。");
+                owner.status.Text = changed ? L.T("时序已应用，请保存当前配置。") : L.T("预设按键已保存。");
                 base.Apply();
             }
             catch (Exception ex) { Message.Text = ex.Message; }

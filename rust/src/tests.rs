@@ -292,15 +292,29 @@ fn release_latches_and_physical_keys_survive_failures() {
 }
 
 #[test]
-fn physically_held_tap_key_is_not_synthesized() {
+fn physically_held_tap_key_preserves_timing_and_continues() {
     let (mut engine, mut out) = engine(HashMap::from([(88, vec![tap(), hold(500, 400)])]));
     out.physical = Some(49);
-    assert_eq!(
-        engine.key_event(&mut out, 88, true),
-        Err(Error::PhysicalKey(49))
-    );
+    assert!(engine.key_event(&mut out, 88, true).unwrap());
+    advance(&mut engine, &mut out, 40);
+    advance(&mut engine, &mut out, 49);
     assert!(out.events.is_empty());
-    assert!(!engine.enabled);
+    advance(&mut engine, &mut out, 50);
+    assert!(engine.key_event(&mut out, 88, false).unwrap());
+    assert_eq!(out.events, ["down:500,400", "up"]);
+    assert!(engine.enabled && !engine.needs_release());
+}
+
+#[test]
+fn physical_down_during_tap_keeps_ownership_through_stop() {
+    let (mut e, mut out) = engine(HashMap::from([(88, vec![tap()])]));
+    assert!(e.key_event(&mut out, 88, true).unwrap());
+    assert!(!e.key_event(&mut out, 49, true).unwrap());
+    e.stop(&mut out).unwrap();
+    assert!(!e.key_event(&mut out, 49, false).unwrap());
+    assert!(e.key_event(&mut out, 88, false).unwrap());
+    assert_eq!(out.events, ["key-down:49"]);
+    assert!(!e.needs_release());
 }
 
 fn worker() -> Worker<Fake> {
@@ -348,6 +362,163 @@ fn enable(w: &mut Worker<Fake>, bindings: HashMap<Key, Vec<Action>>) {
         (running.kind, running.cue, running.ticket),
         (RUNNING, 1, request.ticket)
     );
+}
+
+#[test]
+fn overlapping_default_spam_keys_switch_without_stopping_or_resuming() {
+    // Default presets: physical 2 -> skill 1, physical 3 -> skill 2.
+    let spam = |vk| {
+        vec![
+            action(Kind::Pulse(vk), 1, 0),
+            action(Kind::PulseClick, 1, 16),
+            repeat(),
+        ]
+    };
+    let mut w = worker();
+    enable(&mut w, HashMap::from([(50, spam(49)), (51, spam(50))]));
+    assert!(w.key(50, true));
+    assert!(w.key(51, true));
+    assert!(w.key(50, true)); // OS repeat of the superseded trigger
+    w.platform.time = ms(16);
+    w.service();
+    assert!(w.key(50, false));
+    w.platform.time = ms(32);
+    w.service();
+    assert!(w.key(51, false));
+    assert!(events(&w).is_empty());
+    assert_eq!(
+        w.platform.events,
+        [
+            "key-down:49",
+            "key-up:49",
+            "here",
+            "up",
+            "key-down:50",
+            "key-up:50",
+            "here",
+            "up",
+            "key-down:50",
+            "key-up:50",
+            "here",
+            "up",
+            "key-down:50",
+            "key-up:50",
+            "here",
+            "up"
+        ]
+    );
+    assert!(w.action_deadline().is_none());
+    press(&mut w, 50);
+    assert_eq!(
+        &w.platform.events[16..],
+        ["key-down:49", "key-up:49", "here", "up"]
+    );
+}
+
+#[test]
+fn timed_tap_can_use_a_swallowed_trigger_even_if_it_is_still_down() {
+    let (mut e, mut out) = engine(HashMap::from([
+        (50, vec![action(Kind::Pulse(49), 1, 0)]),
+        (81, vec![action(Kind::Tap(50), 7, 0)]),
+    ]));
+    assert!(e.key_event(&mut out, 50, true).unwrap());
+    out.physical = Some(50);
+    assert!(e.key_event(&mut out, 81, true).unwrap());
+    advance(&mut e, &mut out, 7);
+    assert!(e.key_event(&mut out, 81, false).unwrap());
+    assert!(e.key_event(&mut out, 50, false).unwrap());
+    assert_eq!(
+        out.events,
+        ["key-down:49", "key-up:49", "key-down:50", "key-up:50"]
+    );
+    assert!(e.enabled && !e.needs_release());
+}
+
+#[test]
+fn unsuppressed_trigger_continues_clicks_and_resumes_taps_on_release() {
+    let (mut e, mut out) = (Engine::new(), Fake::default());
+    e.configure(
+        &mut out,
+        HashMap::from([
+            (50, vec![action(Kind::Pulse(49), 1, 0)]),
+            (
+                51,
+                vec![
+                    action(Kind::Pulse(50), 1, 0),
+                    action(Kind::PulseClick, 1, 16),
+                    repeat(),
+                ],
+            ),
+        ]),
+        false,
+    )
+    .unwrap();
+    e.start().unwrap();
+    assert!(!e.key_event(&mut out, 50, true).unwrap());
+    assert!(!e.key_event(&mut out, 51, true).unwrap());
+    assert_eq!(out.events, ["key-down:49", "key-up:49", "here", "up"]);
+    assert!(!e.key_event(&mut out, 50, false).unwrap());
+    advance(&mut e, &mut out, 16);
+    assert!(!e.key_event(&mut out, 51, false).unwrap());
+    assert_eq!(&out.events[4..], ["key-down:50", "key-up:50", "here", "up"]);
+    assert!(e.enabled && !e.needs_release());
+}
+
+#[test]
+fn same_key_repeats_and_fast_play_switch_cleanly() {
+    let mut w = worker();
+    enable(
+        &mut w,
+        HashMap::from([
+            (
+                49,
+                vec![
+                    action(Kind::Pulse(49), 1, 0),
+                    action(Kind::PulseClick, 1, 16),
+                    repeat(),
+                ],
+            ),
+            (
+                50,
+                vec![
+                    action(Kind::Tap(50), 7, 7),
+                    action(Kind::Here, 7, 7),
+                    repeat(),
+                ],
+            ),
+        ]),
+    );
+    assert!(w.key(49, true));
+    assert!(w.key(49, true));
+    w.platform.time = ms(16);
+    w.service();
+    assert!(w.key(50, true));
+    assert!(w.key(49, false));
+    w.platform.time = ms(23);
+    w.service();
+    w.platform.time = ms(30);
+    w.service();
+    assert!(w.key(50, false));
+    assert_eq!(
+        w.platform.events,
+        [
+            "key-down:49",
+            "key-up:49",
+            "here",
+            "up",
+            "key-down:49",
+            "key-up:49",
+            "here",
+            "up",
+            "key-down:50",
+            "key-up:50",
+            "here",
+            "up"
+        ]
+    );
+    assert!(events(&w).is_empty() && w.action_deadline().is_none());
+    press(&mut w, 49);
+    assert_eq!(w.platform.events.len(), 16);
 }
 
 #[test]

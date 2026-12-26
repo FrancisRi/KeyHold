@@ -233,35 +233,46 @@ namespace KeyHoldMacro
 
     internal sealed class FluentTextField : Panel
     {
-        private readonly TextBox editor;
+        private readonly Control editor;
         private bool hover;
-        internal FluentTextField(TextBox input)
+        internal FluentTextField(TextBox input) : this((Control)input)
+        {
+            input.BorderStyle = BorderStyle.None;
+            input.ReadOnlyChanged += delegate { RefreshAppearance(); };
+        }
+        internal FluentTextField(NumericUpDown input) : this((Control)input)
+        {
+            input.BorderStyle = BorderStyle.None;
+        }
+        private FluentTextField(Control input)
         {
             editor = input; Height = 36; TabStop = false; AccessibleRole = AccessibleRole.Grouping; Cursor = Cursors.IBeam;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            editor.BorderStyle = BorderStyle.None; editor.AutoSize = true;
             editor.Margin = new Padding(0); Controls.Add(editor);
-            editor.GotFocus += delegate { Invalidate(); };
-            editor.LostFocus += delegate { Invalidate(); };
+            editor.Enter += delegate { Invalidate(); };
+            editor.Leave += delegate { Invalidate(); };
+            editor.EnabledChanged += delegate { RefreshAppearance(); };
             editor.MouseEnter += delegate { hover = true; Invalidate(); };
             editor.MouseLeave += delegate { hover = false; Invalidate(); };
         }
+        private bool Editable => editor.Enabled && !(editor is TextBox box && box.ReadOnly);
+        private Color Fill(FluentPalette p) => Editable ? p.Surface : p.Dark ? FluentUi.Blend(p.Background, p.Surface, .45) : p.Subtle;
         internal void RefreshAppearance()
         {
             FluentPalette p = FluentUi.PaletteFor(this);
-            editor.BackColor = Enabled ? p.Surface : p.Subtle;
-            editor.ForeColor = Enabled ? p.Text : p.Muted;
+            editor.BackColor = Fill(p);
+            editor.ForeColor = Editable || p.HighContrast ? p.Text : p.Muted;
             Invalidate();
         }
         protected override void OnLayout(LayoutEventArgs e)
         {
             base.OnLayout(e); if (editor == null) return;
             int inset = (int)Math.Round(10F * DeviceDpi / 96F);
-            editor.SetBounds(inset, Math.Max(0, (ClientSize.Height - editor.PreferredHeight) / 2),
-                Math.Max(1, ClientSize.Width - inset * 2), editor.PreferredHeight);
+            int height = editor is TextBox box ? box.PreferredHeight : ((NumericUpDown)editor).PreferredHeight;
+            int right = editor is NumericUpDown ? inset / 2 : inset;
+            editor.SetBounds(inset, Math.Max(0, (ClientSize.Height - height) / 2),
+                Math.Max(1, ClientSize.Width - inset - right), height);
         }
-        protected override void OnEnabledChanged(EventArgs e)
-        { base.OnEnabledChanged(e); if (editor != null) RefreshAppearance(); }
         protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
         protected override void OnMouseDown(MouseEventArgs e)
@@ -275,8 +286,9 @@ namespace KeyHoldMacro
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             using (GraphicsPath path = FluentUi.Round(new RectangleF(.5F, .5F, Width - 1, Height - 1), 4F * e.Graphics.DpiX / 96F))
             {
-                using (Brush fill = new SolidBrush(Enabled ? p.Surface : p.Subtle)) e.Graphics.FillPath(fill, path);
-                Color stroke = editor.Focused && Enabled ? p.Accent : p.HighContrast ? p.Text : hover && Enabled ? p.Muted : p.Stroke;
+                using (Brush fill = new SolidBrush(Fill(p))) e.Graphics.FillPath(fill, path);
+                Color stroke = editor.ContainsFocus ? p.Accent : p.HighContrast ? p.Text :
+                    hover && Editable ? FluentUi.Blend(p.Stroke, p.Muted, .45) : p.Stroke;
                 using (Pen pen = new Pen(stroke)) e.Graphics.DrawPath(pen, path);
             }
         }
@@ -584,7 +596,11 @@ namespace KeyHoldMacro
             else if (control is ScrollBar) FluentNativeChrome.Watch(control);
             else if (control is TabPage) { control.BackColor = p.Surface; control.ForeColor = p.Text; }
             else if (control is DataGridView) StyleGrid((DataGridView)control, p);
-            else if (control is Panel) control.BackColor = ParentColor(control);
+            else if (control is Panel panel)
+            {
+                control.BackColor = ParentColor(control);
+                if (panel.AutoScroll) FluentNativeChrome.Watch(panel);
+            }
             foreach (Control child in control.Controls) Apply(child, p);
             FluentTextField field = control as FluentTextField;
             if (field != null) field.RefreshAppearance();

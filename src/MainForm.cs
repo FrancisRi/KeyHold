@@ -443,6 +443,14 @@ namespace KeyHoldMacro
                 recording = null; bindingPoint = null;
                 presetEditor?.EndCapture();
                 feedback.Clear(); actionPoint = null; CancelCountdown(); SetRunning(false);
+                if (e.Reason == WorkerReason.PhysicalKey)
+                {
+                    // Older DLLs can still report reason 22. Never open a dialog for it.
+                    warning = null;
+                    status.Text = e.Text;
+                    status.ForeColor = Palette.Danger;
+                    return;
+                }
                 warning = e.Text; Error(warning, false);
             }
             else if (e.Kind == "point")

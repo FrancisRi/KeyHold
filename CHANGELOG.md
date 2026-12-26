@@ -1,5 +1,19 @@
 # 更新记录
 
+## 0.6.1 — 2026-12-26
+
+**快速切牌**　默认按住 `2` 时可以直接按 `3` 切换技能。松开旧键不会打断新技能。按键重叠不再引发占用弹窗或暂停，未拦截的实体按键由玩家松开。
+
+**同键触发**　触发键和选牌键可以相同。要按数字使用同号技能，在「预设按键」中把「技能连点 1」改为 `1`，再把「技能连点 2」改为 `2`，保持「拦截宏按键」开启。默认键位不变。
+
+**预设时序**　选中「技能连点 1」后，可分别调整选牌到点击、点击到下一轮的等待时间。只调这一项时先勾选「仅本项独立时序」。暂停开牌、鼠标连点和快慢卡帧也可调整。应用后请保存当前配置。独立间隔随主配置 JSON 保存，BAauto v2 文件只包含共用间隔。
+
+**深色模式**　时序、校准、预设和个性化输入框改用细圆角边框，优化焦点提示和只读数值的对比度。
+
+**安装与指南**　Windows 11 x64 用户请完整解压 `KeyHold-v0.6.1-win-x64.zip` 到新文件夹，退出旧版后运行 `KeyHold.exe`。启动时默认暂停，沿用原配置目录。双击同目录的 `KeyHold 功能与使用指南.html` 可离线查看新版截图、时序示例和 F6 取点步骤。真实输入效果和独占全屏兼容性请在目标应用中确认。
+
+**English** · Switch directly between overlapping skill keys without an interruption. Triggers may now match the card key. Edit shared or individual timing under **Preset keys**, then save the current profile. Dark mode now uses subtle borders and clearer read-only values. Extract the complete Windows x64 ZIP to a new folder, exit the old version and run `KeyHold.exe`. Your profiles are retained. The updated Chinese offline guide is included.
+
 ## 0.6.0 — 2026-12-15 发布，2026-12-23 更新
 
 **F6 快速取点**　把光标移到目标位置，按一次 F6 记录一个候选点，无需鼠标点击。可连续记录多个位置。Ctrl+F10 是可改键的备用快捷键。手牌校准和个性化动作取点仍直接回填。

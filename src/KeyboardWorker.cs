@@ -83,22 +83,22 @@ namespace KeyHoldMacro
                 Count = b.Slots, Key1 = Slot(0), Key2 = Slot(1), Key3 = Slot(2), Key4 = Slot(3), Key5 = Slot(4) };
             List<WorkerBinding> bindings = new List<WorkerBinding>();
             List<WorkerStep> steps = new List<WorkerStep>();
-            void Bind(int id, Macro macro)
+            void Bind(int id, Macro macro, BattleSettings timing)
             {
                 int first = steps.Count;
-                b.CheckBinding(macro);
-                Compile(steps, macro, b);
+                timing.CheckBinding(macro);
+                Compile(steps, macro, timing);
                 bindings.Add(new WorkerBinding { Key = id, First = first, Count = steps.Count - first });
             }
             var reserved = presets?.Reserved(profile.DisablePresets);
             if (presets != null && !profile.DisablePresets)
                 foreach (var role in PresetKeys.Roles)
                     if (!PresetKeys.Global(role) && presets.Presets[role].Enabled)
-                        Bind(presets.Id(role), PresetKeys.ActionFor(role));
+                        Bind(presets.Id(role), PresetKeys.ActionFor(role), b.ForPreset(role));
             foreach (Macro macro in profile.Macros)
             {
                 int vk = KeyCatalog.Keys[macro.Key];
-                if (macro.Enabled && reserved?.Contains(vk) != true) Bind(vk, macro);
+                if (macro.Enabled && reserved?.Contains(vk) != true) Bind(vk, macro, b);
             }
             Bindings = bindings.ToArray(); Steps = steps.ToArray();
             Suppress = profile.SuppressKeys ? 1 : 0; PauseOnFocusLoss = profile.PauseOnFocusLoss ? 1 : 0;

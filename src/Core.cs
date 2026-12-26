@@ -63,8 +63,6 @@ namespace KeyHoldMacro
         {
             if (!Enum.IsDefined(typeof(Technique), Technique) || (SkillKey != null && !KeyCatalog.TryGet(SkillKey, out _)))
                 throw new ArgumentException(L.T("战斗动作或选牌键无效。"));
-            if (BattleSettings.UsesSkill(Technique) && (SkillKey ?? "1") == Key)
-                throw new ArgumentException(L.T("选牌键不能与本行触发键相同。"));
             if (MouseMode != "Hold" && MouseMode != "Click") throw new ArgumentException(L.T("原坐标动作模式无效。"));
             if (MainDurationMs < 1 || MainDurationMs > 60000 || AfterMainDelayMs < 0 || AfterMainDelayMs > 60000)
                 throw new ArgumentException(L.T("原坐标按住时长或后置间隔超出范围。"));
