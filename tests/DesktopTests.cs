@@ -100,13 +100,13 @@ internal static partial class UiTests
         Check(points.Items.Count == 2 && !Field<bool>(main, "dirty") && apply.Enabled, "cancel leaves candidate and row intact");
         Bind(87);
         Check(points.Items.Count == 2 && !Field<bool>(main, "dirty"), "preset conflict keeps candidate");
-        Bind(81);
+        Bind(82);
         var row = grid.Rows[0];
-        Check((string)row.Cells["key"].Value == "Q" && (bool)row.Cells["enabled"].Value &&
+        Check((string)row.Cells["key"].Value == "R" && (bool)row.Cells["enabled"].Value &&
             (int)row.Cells["x"].Value == -135 && (int)row.Cells["y"].Value == 220 && points.Items.Count == 1,
             "staged candidate and a free key commit together");
         grid.CurrentCell = grid.Rows[1].Cells["number"];
-        Bind(81);
+        Bind(82);
         Check(points.Items.Count == 1 && (int)grid.Rows[1].Cells["x"].Value == 0, "duplicate custom key keeps candidate");
         grid.CurrentCell = row.Cells["number"];
         row.Cells["mode"].Value = L.T("手牌定点");
@@ -164,11 +164,11 @@ internal static partial class UiTests
         Record(133, 234, Field<int>(main, "nextRequest"));
         Check(points.Items.Count == 1 && !Field<bool>(main, "dirty") && (int)row.Cells["x"].Value == 0,
             "record to blank row stages a candidate until a key is bound");
-        Bind(81);
+        Bind(82);
         var stored = (Profile)typeof(MainForm).GetMethod("GetProfile", BindingFlags.Instance | BindingFlags.NonPublic)
             .Invoke(main, null);
         var saved = ProfileStore.Deserialize(ProfileStore.Serialize(stored)).Macros.Single();
-        Check(saved.Key == "Q" && saved.X == 133 && saved.Y == 234 && points.Items.Count == 0,
+        Check(saved.Key == "R" && saved.X == 133 && saved.Y == 234 && points.Items.Count == 0,
             "binding a staged point survives save and reload");
 
         recordRow.PerformClick();
@@ -241,11 +241,17 @@ internal static partial class UiTests
         {
             if (args.Length == 0) return;
             using var bitmap = new Bitmap(form.Width, form.Height);
+            var settings = form as SettingsForm;
+            bool dark = settings?.Palette.Dark ?? false;
+            if (dark)
+            {
+                settings.PreviewTheme(false);
+                settings.Refresh();
+            }
             form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, form.Size));
             bitmap.Save(Path.ChangeExtension(args[0], suffix + ".png"), System.Drawing.Imaging.ImageFormat.Png);
-            if (form is SettingsForm settings)
+            if (settings != null)
             {
-                bool dark = settings.Palette.Dark;
                 settings.PreviewTheme(true);
                 settings.Refresh();
                 settings.DrawToBitmap(bitmap, new Rectangle(Point.Empty, form.Size));
@@ -342,13 +348,19 @@ internal static partial class UiTests
         Check(Read().Battle.Left == -590 && Read().Battle.Right == -200 && Read().Battle.RefreshHz == 120 &&
             Field<Action<int,int>>(main, "actionPoint") == null, "two-point capture preserves timing and clears callback");
         var defaults = new Profile();
-        defaults.Macros.Add(new Macro { Key = "W" });
+        defaults.Macros.Add(new Macro { Key = "Q" });
         Call(main, "LoadProfile", defaults, null);
-        Check(Field<Label>(main, "summary").Text.Contains("1 (W)"), "preset collision warning");
+        Check(Field<Label>(main, "summary").Text.Contains("1 (Q)"), "preset collision warning");
         Open("预设按键", dialog =>
         {
             var list = Field<DataGridView>(dialog, "list");
             Check(list.Rows.Count == 23 && (string)list.Rows[0].Cells["key"].Value == "Ctrl+F9", "all defaults visible");
+            SelectRole(dialog, "card_5");
+            Input(dialog, "选牌到点击").Text = "0";
+            Input(dialog, "点击到 Esc").Text = "0";
+            Field<Button>(dialog, "resetTiming").PerformClick();
+            Check(Input(dialog, "Esc 到选牌").Text == "10" && Input(dialog, "选牌到点击").Text == "7" &&
+                Input(dialog, "点击到 Esc").Text == "7", "reset restores all three opening intervals");
             SelectRole(dialog, "spam_1");
             var individual = Field<CheckBox>(dialog, "individual");
             Input(dialog, "选牌到点击").Text = "0";
@@ -373,11 +385,11 @@ internal static partial class UiTests
             Check(Field<TextBox>(dialog, "hotkey").Text == "Ctrl+F9", "cancelled preset discarded");
             list.CurrentCell = list.Rows[2].Cells["role"];
             Call(dialog, "BeginKeyCapture");
-            Call(dialog, "Receive", 81, 4);
+            Call(dialog, "Receive", 82, 4);
             Confirm(dialog);
         });
-        Check(Field<PresetKeys>(main, "presets").Id("skill_1") == 0x451 &&
-            !Field<Label>(main, "summary").Text.Contains("1 (W)") && !Field<bool>(main, "dirty"),
+        Check(Field<PresetKeys>(main, "presets").Id("skill_1") == 0x452 &&
+            !Field<Label>(main, "summary").Text.Contains("1 (Q)") && !Field<bool>(main, "dirty"),
             "preset capture frees original key without dirtying profile");
         Open("预设按键", dialog =>
         {
@@ -386,13 +398,13 @@ internal static partial class UiTests
             {
                 int row = Array.IndexOf(PresetKeys.Roles, "spam_" + digit);
                 list.CurrentCell = list.Rows[row].Cells["role"];
-                Field<TextBox>(dialog, "hotkey").Text = digit;
+                Field<TextBox>(dialog, "hotkey").Text = digit == "1" ? "2" : "1";
             }
             Confirm(dialog);
         });
         var edited = Field<PresetKeys>(main, "presets");
-        Check(edited.Id("spam_1") == 49 && edited.Id("spam_2") == 50,
-            "preset dialog accepts 2 to 1 and 3 to 2 in one edit");
+        Check(edited.Id("spam_1") == 50 && edited.Id("spam_2") == 49,
+            "preset dialog swaps two repeat keys in one edit");
         void SelectRole(Form dialog, string role)
         {
             var list = Field<DataGridView>(dialog, "list");

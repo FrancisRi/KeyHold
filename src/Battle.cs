@@ -39,8 +39,8 @@ public sealed class BattleSettings
     }
 
     public int OpenKeyMs { get; set; } = 10;
-    public int OpenClickMs { get; set; }
-    public int OpenEscMs { get; set; }
+    public int OpenClickMs { get; set; } = 7;
+    public int OpenEscMs { get; set; } = 7;
     // Profile-local exceptions to the BAauto group intervals. The array follows
     // the action order (key/click/next or Esc/key/click/Esc), independent of rebinding.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

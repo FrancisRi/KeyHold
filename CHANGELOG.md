@@ -1,8 +1,15 @@
 # 更新记录
 
-## 0.6.1 — 2026-12-26
+## 0.6.1 — 2026-12-26 发布，2026-12-27 更新
 
-**本次更新**　修复代码审计发现的 10 项问题。请先退出旧版，再把完整压缩包解压到新目录。主程序和 Rust 后台接口已同步升级至 ABI 6，请勿混用新旧 EXE 与 DLL。原有配置目录不变。
+**技能连点松键修复**　如果你已下载过 0.6.1，请重新下载本页的 Windows x64 压缩包。连点保持选牌后立即点击，再等 16 ms 进入下一轮。
+
+**新版默认预设**　按 `Q W E T Y` 单次选牌，按住 `1 2 3 5 6` 连点，按 `A S D F G` 暂停开牌。每组依次对应技能 1～5，五项全部启用。暂停开牌从 Esc 到选牌、选牌到点击、点击到 Esc 分别等 10、7、7 ms。升级会保留已保存的设置。要使用新版默认值，可先导出备份，在「预设按键」中恢复全部按键，再选择「暂停开牌」恢复默认间隔，确认并保存当前配置。
+
+- 修复长按技能连点期间，后台发送输入时收到的松键可能被漏掉、导致持续出牌的问题。选牌和点击之间收到松键或 F12 时，跳过尚未发出的点击。快速换键后，松开旧键不会停止新技能。
+- 关闭「拦截宏按键」时，后台会复核循环触发键的状态，连续两次检测到已松开就停止对应循环。开启拦截时仍以实体按键事件为准，支持同键连点。
+
+**其他修复**　此版本还修复了代码审计发现的 10 项问题。主程序和 Rust 后台接口已同步升级至 ABI 6，请勿混用新旧 EXE 与 DLL。
 
 - F12 可取消仍在排队的录制请求。普通录键限时 15 秒，切换配置或目标行会取消。编辑配置会取消启动倒计时。
 - 「录到本行」遇到空行或等待期间修改过的行，会把坐标保留为候选点。选中目标行后点「带入本行」，按提示绑键，再保存配置。
@@ -10,11 +17,11 @@
 - BAauto 预设导入支持 `16.0` 这类整数值和缺少回位间隔的旧文件。共用间隔无效时会提示先修正，再切换到独立时序。
 - 从源码启动时，`Start.cmd` 会先增量构建，成功后才会启动程序。
 
-**验证**　Windows x64 构建通过 1,941 项自动化测试和检查。程序默认暂停。输入测试使用模拟设备，实际游戏效果仍需实测。
+**验证**　Windows x64 构建通过 1,949 项自动化测试和检查。实际游戏复测中，松键后持续出牌的问题未再出现。
 
-**快速切牌**　默认按住 `2` 时可以直接按 `3` 切换技能。松开旧键不会打断新技能。按键重叠不再引发占用弹窗或暂停，未拦截的实体按键由玩家松开。
+**快速切牌**　默认按住 `1` 时可以直接按 `2` 切换技能。松开旧键不会打断新技能。按键重叠不再引发占用弹窗或暂停，未拦截的实体按键由玩家松开。
 
-**同键触发**　触发键和选牌键可以相同。要按数字使用同号技能，在「预设按键」中把「技能连点 1」改为 `1`，再把「技能连点 2」改为 `2`，保持「拦截宏按键」开启。默认键位不变。
+**同键触发**　前 3 个连点键默认直接触发同号技能。请保持「拦截宏按键」开启。
 
 **预设时序**　选中「技能连点 1」后，可分别调整选牌到点击、点击到下一轮的等待时间。只调这一项时先勾选「仅本项独立时序」。暂停开牌、鼠标连点和快慢卡帧也可调整。应用后请保存当前配置。独立间隔随主配置 JSON 保存，BAauto v2 文件只包含共用间隔。
 
@@ -22,7 +29,7 @@
 
 **安装与指南**　Windows 11 x64 用户请完整解压 `KeyHold-v0.6.1-win-x64.zip` 到新文件夹，退出旧版后运行 `KeyHold.exe`。启动时默认暂停，沿用原配置目录。双击同目录的 `KeyHold 功能与使用指南.html` 可离线查看新版截图、时序示例和 F6 取点步骤。真实输入效果和独占全屏兼容性请在目标应用中确认。
 
-**English** · This refresh addresses ten audit findings, including stale capture requests, interrupted mouse drags, cursor movement after focus loss and compatibility with older BAauto timing files. It retains overlapping skill switching, individual preset timing and dark mode improvements. Exit the old version and extract the entire Windows x64 ZIP to a fresh folder. Keep the EXE and ABI 6 worker DLL together. Existing profiles are retained. The updated Chinese offline guide is included.
+**English** · The December 27 update fixes a missed key release that could leave skill repeat running. Download the ZIP again if you installed v0.6.1 before this fix. For skills 1–5, the new defaults are `Q W E T Y` to select, `1 2 3 5 6` to repeat and `A S D F G` to play from pause. Repeat gaps remain 0 / 16 ms. Play from pause now uses 10 / 7 / 7 ms. Existing settings are preserved. This version also addresses ten audit findings, including stale capture requests, interrupted mouse drags, cursor movement after focus loss and compatibility with older BAauto timing files. Exit the old version and extract the entire Windows x64 ZIP to a fresh folder. Keep the EXE and ABI 6 worker DLL together. Existing profiles are retained. The Chinese offline guide is included.
 
 ## 0.6.0 — 2026-12-15 发布，2026-12-23 更新
 

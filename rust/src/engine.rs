@@ -31,6 +31,7 @@ pub(crate) enum Error {
 
 pub(crate) trait Output {
     fn now(&self) -> Duration;
+    fn input_pending(&self) -> bool;
     fn is_down(&self, key: Key) -> bool;
     fn cursor(&self) -> Result<Point>;
     fn press_here(&mut self) -> Result<()>;
@@ -264,6 +265,14 @@ impl Engine {
         matches!(self.bindings[&key].last().map(|a| a.kind), Some(Kind::Loop))
     }
 
+    // Only passthrough presses are observable via GetAsyncKeyState. A swallowed
+    // trigger can read as up for the entire hold, especially in same-key macros.
+    pub fn passthrough_loop_key(&self) -> Option<Key> {
+        self.active_key
+            .filter(|&id| !self.suppress && self.looping(id))
+            .map(|id| id & 255)
+    }
+
     pub fn advance(&mut self, out: &mut impl Output) -> Result<()> {
         let result = self.advance_core(out);
         if result.is_err() {
@@ -276,7 +285,9 @@ impl Engine {
         while let (true, Some(key), Some(s)) =
             (self.enabled, self.active_key, self.sequence.as_ref())
         {
-            if out.now() < s.due {
+            // A pulse can run a nested hook. Yield before the next action even
+            // when selection and click have no configured gap.
+            if out.input_pending() || out.now() < s.due {
                 break;
             }
             let index = s.index;

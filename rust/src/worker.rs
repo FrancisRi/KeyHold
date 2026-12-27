@@ -189,6 +189,7 @@ pub(crate) struct Worker<P> {
     reported_running: bool,
     foreground_notifications: bool,
     last_maintenance: Option<Duration>,
+    suspected_release: Option<Key>,
 }
 
 impl<P: Platform> Worker<P> {
@@ -224,6 +225,7 @@ impl<P: Platform> Worker<P> {
             reported_running: false,
             foreground_notifications,
             last_maintenance: None,
+            suspected_release: None,
         }
     }
 
@@ -439,6 +441,20 @@ impl<P: Platform> Worker<P> {
         }
     }
 
+    fn check_loop_release(&mut self) {
+        let missing = self
+            .engine
+            .passthrough_loop_key()
+            .filter(|&key| !self.platform.is_down(key));
+        // Wait for two maintenance samples: the hook can run before Windows
+        // updates the asynchronous state. A real edge always takes precedence.
+        if let Some(key) = missing.filter(|&key| self.suspected_release == Some(key)) {
+            self.key(key, false);
+        } else {
+            self.suspected_release = missing;
+        }
+    }
+
     // Return the next deadline after processing any work that is already due.
     pub fn service(&mut self) -> Option<Duration> {
         self.expire_capture();
@@ -448,6 +464,7 @@ impl<P: Platform> Worker<P> {
         let due = self.engine.deadline().is_some_and(|at| now >= at);
         if maintenance {
             self.last_maintenance = Some(now);
+            self.check_loop_release();
         }
         if maintenance || due {
             if was_enabled {
@@ -530,6 +547,9 @@ impl<P: Platform> Worker<P> {
     pub fn key(&mut self, key: Key, down: bool) -> bool {
         if key >= 256 {
             return false;
+        }
+        if self.suspected_release == Some(key) {
+            self.suspected_release = None;
         }
         self.expire_capture();
         let first = down && !std::mem::replace(&mut self.control_down[key], true);

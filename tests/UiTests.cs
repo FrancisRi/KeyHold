@@ -306,7 +306,8 @@ internal static partial class UiTests
     {
         var keys = PresetKeys.Defaults();
         keys.Validate();
-        Check(keys.Presets.Count == 23 && keys.Presets.Values.All(x => x.Enabled), "all BAauto defaults enabled");
+        Check(keys.Presets.Count == 23 && keys.Presets.Values.All(x => x.Enabled), "all KeyHold defaults enabled");
+        Check(keys.DefaultTiming() == null, "embedded timing matches the runtime and reset defaults");
         Check(keys.Id("global_stop") == 0x178 && keys.Id("record") == 0x179, "global defaults");
         var profile = new Profile();
         var snapshot = new WorkerSnapshot(profile, keys);
@@ -318,15 +319,15 @@ internal static partial class UiTests
         }
         for (int i = 0; i < 5; i++)
         {
-            var skill = Plan("WERTY"[i]).Single();
+            var skill = Plan("QWETY"[i]).Single();
             Check(skill.Kind == 10 && skill.Key == 49 + i, "skill taps " + i);
-            var spam = Plan(50 + i);
+            var spam = Plan("12356"[i]);
             Check(spam.Select(s => s.Kind).SequenceEqual(new[] { 10, 11, 8 }) && spam[0].Key == 49 + i &&
                 spam[0].Gap == 0 && spam[1].Gap == 16, "repeat " + i);
             var card = Plan("ASDFG"[i]);
             Check(card.Select(s => s.Kind).SequenceEqual(new[] { 10, 10, 11, 10 }) &&
                 card.Select(s => s.Key).SequenceEqual(new[] { 27, 49 + i, 0, 27 }) &&
-                card.Select(s => s.Gap).SequenceEqual(new[] { 10, 0, 0, 0 }), "card " + i);
+                card.Select(s => s.Gap).SequenceEqual(new[] { 10, 7, 7, 0 }), "card " + i);
         }
         Check(Plan(32).Single().Key == 27 && Plan(40)[0].Gap == 16 && Plan(38)[0].Gap == 50, "pause presets");
         Check(Plan(5).Single().Key == 65 && Plan(6).Single().Key == 83 && Plan(2)[0].Kind == 11 &&
@@ -340,7 +341,7 @@ internal static partial class UiTests
         timing.SetIntervals("click_spam", new[] { 30 }, false);
         var persisted = ProfileStore.Deserialize(ProfileStore.Serialize(new Profile { Battle = timing }));
         snapshot = new WorkerSnapshot(persisted, keys);
-        Check(Plan(50)[0].Gap == 5 && Plan(50)[1].Gap == 22 && Plan(51)[0].Gap == 4 && Plan(54)[1].Gap == 12,
+        Check(Plan(49)[0].Gap == 5 && Plan(49)[1].Gap == 22 && Plan(50)[0].Gap == 4 && Plan(54)[1].Gap == 12,
             "individual and shared repeat gaps compiled after profile round trip");
         Check(Plan(65).Select(s => s.Gap).SequenceEqual(new[] { 45, 6, 7, 0 }) && Plan(83)[0].Gap == 10,
             "independent opening gaps");
@@ -348,7 +349,7 @@ internal static partial class UiTests
             "mouse and frame timings");
         profile.Macros.Add(new Macro { Key = "E", Technique = Technique.HandTarget });
         Check(new WorkerSnapshot(profile, keys).Bindings.Length == 21, "conflicting row skipped before calibration");
-        keys.Presets["skill_2"].Enabled = false;
+        keys.Presets["skill_3"].Enabled = false;
         profile.Macros[0].Technique = Technique.Custom;
         snapshot = new WorkerSnapshot(profile, keys);
         Check(Plan(69)[0].Kind == 4, "disabling preset restores custom row");
@@ -356,7 +357,7 @@ internal static partial class UiTests
         Check(new WorkerSnapshot(ProfileStore.Deserialize(ProfileStore.Serialize(profile)), keys).Bindings.Length == 1,
             "per-profile switch persists");
         profile = new Profile();
-        foreach (char key in "BCHIJKLMNOPQUVX") profile.Macros.Add(new Macro { Key = key.ToString() });
+        foreach (char key in "BCHIJKLMNOPRUVX") profile.Macros.Add(new Macro { Key = key.ToString() });
         keys = PresetKeys.Defaults();
         Check(new WorkerSnapshot(profile, keys).Bindings.Length == 36, "all custom rows and presets fit");
         foreach (var key in new[] { "=Ctrl+Shift+q", "Alt+Win+XButton2", "PgDn", "MButton", "VKBA" })
@@ -382,17 +383,16 @@ internal static partial class UiTests
         try
         {
             keys.Presets["auto"].Hotkey = "=Ctrl+XButton1";
-            keys.Presets["spam_1"].Hotkey = "1";
-            keys.Presets["spam_2"].Hotkey = "2";
+            keys.Presets["spam_1"].Hotkey = "4";
             keys.Save(path);
             keys.Save(path, new BattleSettings { FastEscMs = 19, MouseCycleMs = 57, RepeatCycleMs = 25 });
             var read = PresetKeys.Read(path);
             var moved = new WorkerSnapshot(persisted, read);
-            Check(moved.Steps[moved.Bindings.Single(b => b.Key == 49).First].Gap == 5,
+            Check(moved.Steps[moved.Bindings.Single(b => b.Key == 52).First].Gap == 5,
                 "custom timing follows the preset when rebound");
             snapshot = new WorkerSnapshot(new Profile(), read);
-            Check(read.Id("spam_1") == 49 && read.Id("spam_2") == 50 &&
-                Plan(49)[0].Key == 49 && Plan(50)[0].Key == 50,
+            Check(read.Id("spam_2") == 50 && read.Id("spam_3") == 51 &&
+                Plan(50)[0].Key == 50 && Plan(51)[0].Key == 51,
                 "same-key skill repeats save, reload and compile to the requested digits");
             var b = read.ReadTiming(new BattleSettings { KeyHoldMs = 88, Left = 100, Right = 200, Bottom = 50 });
             Check(read.Id("auto") == 0x1105 && b.FastEscMs == 19 && b.MouseCycleMs == 57 && b.RepeatCycleMs == 25 &&

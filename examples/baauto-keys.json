@@ -10,15 +10,15 @@
       "enabled": true
     },
     "skill_1": {
-      "hotkey": "w",
+      "hotkey": "q",
       "enabled": true
     },
     "skill_2": {
-      "hotkey": "e",
+      "hotkey": "w",
       "enabled": true
     },
     "skill_3": {
-      "hotkey": "r",
+      "hotkey": "e",
       "enabled": true
     },
     "skill_4": {
@@ -30,15 +30,15 @@
       "enabled": true
     },
     "spam_1": {
-      "hotkey": "2",
+      "hotkey": "1",
       "enabled": true
     },
     "spam_2": {
-      "hotkey": "3",
+      "hotkey": "2",
       "enabled": true
     },
     "spam_3": {
-      "hotkey": "4",
+      "hotkey": "3",
       "enabled": true
     },
     "spam_4": {
@@ -120,8 +120,8 @@
     },
     "card": {
       "esc_to_key_ms": 10,
-      "key_to_click_ms": 0,
-      "click_to_esc_ms": 0
+      "key_to_click_ms": 7,
+      "click_to_esc_ms": 7
     },
     "point": {
       "maintain_period_ms": 16

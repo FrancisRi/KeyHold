@@ -19,11 +19,18 @@ struct Fake {
     fail_key_up: bool,
     physical: Option<Key>,
     release_cost: Duration,
+    on_pulse: Option<Box<dyn FnOnce()>>,
 }
 
 impl Output for Fake {
     fn now(&self) -> Duration {
         self.time
+    }
+    fn input_pending(&self) -> bool {
+        #[cfg(windows)]
+        return crate::windows::input_pending();
+        #[cfg(not(windows))]
+        false
     }
     fn is_down(&self, key: Key) -> bool {
         self.physical == Some(key)
@@ -37,7 +44,11 @@ impl Output for Fake {
     }
     fn pulse_key(&mut self, key: Key) -> Result<()> {
         self.press_key(key)?;
-        self.release_key(key)
+        self.release_key(key)?;
+        if let Some(callback) = self.on_pulse.take() {
+            callback();
+        }
+        Ok(())
     }
     fn pulse_click(&mut self) -> Result<()> {
         self.press_here()?;
@@ -364,16 +375,166 @@ fn enable(w: &mut Worker<Fake>, bindings: HashMap<Key, Vec<Action>>) {
     );
 }
 
+fn spam(vk: Key) -> Vec<Action> {
+    vec![
+        action(Kind::Pulse(vk), 1, 0),
+        action(Kind::PulseClick, 1, 16),
+        repeat(),
+    ]
+}
+
 #[test]
-fn overlapping_default_spam_keys_switch_without_stopping_or_resuming() {
-    // Default presets: physical 2 -> skill 1, physical 3 -> skill 2.
-    let spam = |vk| {
-        vec![
-            action(Kind::Pulse(vk), 1, 0),
-            action(Kind::PulseClick, 1, 16),
-            repeat(),
-        ]
-    };
+fn missing_passthrough_up_is_confirmed_without_timing_out_intercepted_keys() {
+    for suppress in [false, true] {
+        let mut w = worker();
+        let mut p = profile(HashMap::from([(0x1000 | 50, spam(49))]));
+        p.suppress = suppress;
+        w.command(Command::Start(p, 42, w.shared.ticket()));
+        assert_eq!(events(&w)[0].kind, RUNNING);
+        assert_eq!(w.key(50, true), suppress);
+        w.service(); // async state may not yet reflect the down
+        if !suppress {
+            w.platform.physical = Some(50);
+        }
+        w.platform.time = ms(25);
+        w.service();
+        assert!(w.action_deadline().is_some());
+        w.platform.physical = None;
+        w.platform.time = ms(50);
+        w.service();
+        assert!(w.action_deadline().is_some());
+        w.platform.time = ms(75);
+        w.service();
+        assert_eq!(w.action_deadline().is_some(), suppress);
+        w.platform.time = ms(60_000);
+        w.service();
+        assert_eq!(w.action_deadline().is_some(), suppress);
+        if suppress {
+            assert!(w.key(50, false));
+        }
+        assert_eq!(w.key(50, true), suppress);
+        assert!(w.action_deadline().is_some());
+        assert_eq!(w.key(50, false), suppress);
+        assert!(w.action_deadline().is_none());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn release_during_skill_output_cancels_the_loop_and_allows_a_fresh_press() {
+    use crate::windows::{route_input, service_inputs};
+    use std::cell::RefCell;
+
+    for skill in [49, 50] {
+        let mut w = worker();
+        enable(&mut w, HashMap::from([(50, spam(skill))]));
+        let state = RefCell::new(Some(w));
+        let input = |down| route_input(&state, 50, down, |w| w.key(50, down));
+        assert!(input(true));
+        let mut state_guard = state.borrow_mut();
+        let w = state_guard.as_mut().unwrap();
+        w.platform.time = ms(16);
+        w.service();
+        // A hardware up arrives inside the pump's mutable borrow.
+        let blocked = input(false);
+        w.platform.time = ms(32);
+        service_inputs(w);
+        assert_eq!(w.platform.events.len(), 8, "unexpected third cycle");
+        assert!(w.action_deadline().is_none());
+        assert!(blocked);
+        drop(state_guard);
+        assert!(input(true));
+        assert!(input(false));
+        assert_eq!(state.borrow().as_ref().unwrap().platform.events.len(), 12);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn releasing_old_key_inside_new_skill_does_not_cancel_the_new_loop() {
+    use crate::windows::{route_input, service_inputs};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let mut w = worker();
+    enable(&mut w, HashMap::from([(50, spam(49)), (51, spam(50))]));
+    let state = Rc::new(RefCell::new(Some(w)));
+    let input = |key, down| route_input(&state, key, down, |w| w.key(key, down));
+    assert!(input(50, true));
+    let nested = Rc::downgrade(&state);
+    state.borrow_mut().as_mut().unwrap().platform.on_pulse = Some(Box::new(move || {
+        assert!(route_input(&nested.upgrade().unwrap(), 50, false, |w| w.key(50, false)));
+    }));
+    assert!(input(51, true));
+    {
+        let mut guard = state.borrow_mut();
+        let w = guard.as_mut().unwrap();
+        assert!(!w.platform.input_pending());
+        service_inputs(w);
+        w.platform.time = ms(16);
+        service_inputs(w);
+        assert_eq!(
+            &w.platform.events[8..],
+            ["key-down:50", "key-up:50", "here", "up"]
+        );
+    }
+    assert!(input(51, false));
+    assert!(state.borrow().as_ref().unwrap().action_deadline().is_none());
+}
+
+#[cfg(windows)]
+#[test]
+fn nested_release_or_emergency_between_selection_and_click_skips_the_click() {
+    use crate::windows::{route_input, service_inputs};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    for emergency in [false, true] {
+        let mut w = worker();
+        enable(&mut w, HashMap::from([(50, spam(49))]));
+        let state = Rc::new(RefCell::new(Some(w)));
+        assert!(route_input(&state, 50, true, |w| w.key(50, true)));
+        let nested = Rc::clone(&state);
+        let mut guard = state.borrow_mut();
+        let w = guard.as_mut().unwrap();
+        w.platform.on_pulse = Some(Box::new(move || {
+            let input = |key, down| route_input(&nested, key, down, |w| w.key(key, down));
+            assert!(input(50, true)); // hardware repeat
+            if emergency {
+                assert!(input(0x7b, true));
+                assert!(input(0x7b, false));
+            }
+            assert!(input(50, false));
+        }));
+        w.platform.time = ms(16);
+        service_inputs(w);
+        assert!(w.action_deadline().is_none());
+        w.platform.time = ms(10_000);
+        service_inputs(w);
+        assert_eq!(
+            w.platform.events,
+            [
+                "key-down:49",
+                "key-up:49",
+                "here",
+                "up",
+                "key-down:49",
+                "key-up:49"
+            ]
+        );
+        let reports = events(w);
+        if emergency {
+            assert_eq!(reports.len(), 1);
+            assert_eq!((reports[0].reason, reports[0].cue), (Reason::F12 as i32, 3));
+        } else {
+            assert!(reports.is_empty());
+        }
+    }
+}
+
+#[test]
+fn overlapping_legacy_spam_keys_switch_without_stopping_or_resuming() {
+    // Older profiles: physical 2 -> skill 1, physical 3 -> skill 2.
     let mut w = worker();
     enable(&mut w, HashMap::from([(50, spam(49)), (51, spam(50))]));
     assert!(w.key(50, true));

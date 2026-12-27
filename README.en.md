@@ -15,7 +15,8 @@ KeyHold uses WinForms on .NET Framework 4.8 and a Rust worker for the macro engi
 - Battle macros include fast play, skill repeat, pinned points, click and return, frame pause, play from pause and hand targeting. Import the [example profile](examples/battle.json), review timing and use F6 to capture the hand’s top left and bottom right corners. Capture the release target separately. Fast play uses four stages based on refresh rate with VSync or game FPS plus a 20% frame-time margin without it. Battle settings use profile version 3.
 
 - Named profiles with up to 15 single-key macros and JSON import/export.
-- To adjust the default 2 key only, open **Preset keys**, select **Skill repeat 1**, enable **Custom timing**, and edit **Click to next cycle**. Apply and save the profile.
+- For skills 1–5, tap `Q W E T Y` to select, hold `1 2 3 5 6` to repeat, or tap `A S D F G` to play from pause. Repeat uses 0 / 16 ms gaps. Play from pause uses 10 / 7 / 7 ms gaps. Existing bindings and saved intervals are preserved.
+- To adjust the default 1 key only, open **Preset keys**, select **Skill repeat 1**, enable **Custom timing**, and edit **Click to next cycle**. Apply and save the profile.
 - A newer macro key takes over a continuous mouse hold by moving the cursor. Releasing the older key does not interrupt it.
 - Up to 10 before-actions and 10 after-actions per key: key taps, coordinate clicks and moves, with independent durations and gaps.
 - Main action modes: Hold until key release or Single click. A quick tap completes a finite personalized sequence.
@@ -82,7 +83,7 @@ rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
 
 The build publishes the WinForms app, JSON dependencies and Rust worker to `.build\desktop`. The first build restores packages from NuGet. Save and exit any running instance before using `Start.cmd`. It runs an incremental build and launches only on success. You can also run `KeyHold.exe` in that directory directly. Keep the entire output folder together for portable use. Invoke `tools/Build.ps1` directly for an unattended build, or pass `-Test` for the suite. Run `tools/Package.ps1` to build a portable ZIP with a SHA-256 checksum.
 
-The default suites run **42 Rust tests** and **1,323 C# checks** (309 reference engine and profile/feedback checks, 32 reference worker checks, 982 production UI and bridge checks). The old C# engine and worker are test references only. Tests use fake input and audio; the DLL-loading check does not install a keyboard hook. UI checks need a Windows desktop. Existing version 1/2 JSON profiles remain compatible.
+The default suites run **56 Rust tests** and **1,893 C# checks** (315 reference engine and profile/feedback checks, 32 reference worker checks, 1,546 production UI and bridge checks). The old C# engine and worker are test references only. Tests use simulated input to check key releases during skill repeat, rapid switching and emergency stops. UI checks need a Windows desktop. Existing version 1/2 JSON profiles remain compatible.
 
 Run `tests/DesktopStartup.ps1` while the new configuration window is open and paused to check the paused state, live cursor coordinates and runtime modules.
 

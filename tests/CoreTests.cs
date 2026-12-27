@@ -44,9 +44,11 @@ internal static class CoreTests
         Check(b.RefreshHz == 160 && b.GameFps == 60 && b.VSync && b.Automatic && b.RecommendedMs == 7 &&
             b.KeyHoldMs == 7 && b.KeyToClickMs == 7 && b.ClickHoldMs == 7 && b.CycleMs == 7, "BAMT startup defaults");
         Check(b.RepeatClickMs == 0 && b.RepeatCycleMs == 16 && b.MouseCycleMs == 16 &&
-            b.OpenKeyMs == 10 && b.OpenClickMs == 0 && b.OpenEscMs == 0 &&
+            b.OpenKeyMs == 10 && b.OpenClickMs == 7 && b.OpenEscMs == 7 &&
             b.TargetDownMs == 0 && b.TargetHoldMs == 16 && b.TargetReturnMs == 16 && b.TargetCycleMs == 16,
-            "BAauto defaults for loops, opening and hand targets");
+            "KeyHold defaults for loops, opening and hand targets");
+        var oldOpening = ProfileStore.Deserialize("""{"Version":3,"Battle":{"OpenClickMs":0,"OpenEscMs":0}}""").Battle;
+        Check(oldOpening.OpenClickMs == 0 && oldOpening.OpenEscMs == 0, "keep explicit legacy opening gaps");
         var shared = ProfileStore.Deserialize("""{"Version":3,"Battle":{"RepeatCycleMs":23}}""").Battle;
         Check(shared.RepeatCycleMs == 23 && shared.MouseCycleMs == 23, "old shared repeat interval loads for both actions");
         shared.MouseCycleMs = 8;
