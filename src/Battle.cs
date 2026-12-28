@@ -111,13 +111,19 @@ public sealed class BattleSettings
     public int Top { get; set; }
     public int Right { get; set; }
     public int Bottom { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ClientPoint ClientTopLeft { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ClientPoint ClientBottomRight { get; set; }
     public int Slots { get; set; } = 3;
     public bool Reverse { get; set; }
     public string[] SlotKeys { get; set; } = new[] { "1", "2", "3", "4", "5" };
 
     [JsonIgnore] public int EffectiveRate => VSync ? RefreshHz : GameFps;
     [JsonIgnore] public int RecommendedMs => ((VSync ? 1000 : 1200) + EffectiveRate - 1) / EffectiveRate;
-    [JsonIgnore] public bool Calibrated => Right - Left >= Slots && Bottom > Top;
+    [JsonIgnore] public bool Calibrated => ClientTopLeft != null
+        ? ClientBottomRight != null && ClientBottomRight.X > ClientTopLeft.X && ClientBottomRight.Y > ClientTopLeft.Y
+        : Right - Left >= Slots && Bottom > Top;
 
     public void ApplyRecommendation() =>
         KeyHoldMs = KeyToClickMs = ClickHoldMs = CycleMs = RecommendedMs;
@@ -172,6 +178,10 @@ public sealed class BattleSettings
             throw new ArgumentException(L.T("请选择 3 或 5 格手牌，每格按键须有效且互不重复。"));
         foreach (int pixel in new[] { Left, Top, Right, Bottom })
             if (pixel is < -100000 or > 100000) throw new ArgumentException(L.T("坐标超出支持范围。"));
+        ClientTopLeft?.Validate();
+        ClientBottomRight?.Validate();
+        if ((ClientTopLeft == null) != (ClientBottomRight == null) || (ClientTopLeft != null && !Calibrated))
+            throw new ArgumentException(L.T("请按左上、右下的顺序校准整个手牌区。"));
         if (!Calibrated && (Left != 0 || Top != 0 || Right != 0 || Bottom != 0))
             throw new ArgumentException(L.T("请按左上、右下的顺序校准整个手牌区。"));
     }

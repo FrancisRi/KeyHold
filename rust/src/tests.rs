@@ -12,6 +12,11 @@ struct Fake {
     time: Duration,
     cursor: Option<Point>,
     foreground: isize,
+    game_pid: Option<u32>,
+    bounds: Option<crate::worker::Geometry>,
+    locked_bounds: Option<crate::worker::Geometry>,
+    locked: Option<(isize, u32)>,
+    leave_on_pulse: bool,
     hit: Option<isize>,
     events: Vec<String>,
     fail_press: bool,
@@ -25,6 +30,20 @@ struct Fake {
 impl Output for Fake {
     fn now(&self) -> Duration {
         self.time
+    }
+    fn check_target(&self, point: Option<Point>) -> Result<()> {
+        if let Some((hwnd, pid)) = self.locked {
+            if hwnd != self.foreground || self.game_pid != Some(pid) {
+                return Err(Error::Foreground);
+            }
+            if self.bounds.is_none() || self.bounds != self.locked_bounds {
+                return Err(Error::GeometryChanged);
+            }
+            if point.is_some_and(|p| self.window_at(p) != hwnd) {
+                return Err(Error::OutsideGame);
+            }
+        }
+        Ok(())
     }
     fn input_pending(&self) -> bool {
         #[cfg(windows)]
@@ -45,6 +64,9 @@ impl Output for Fake {
     fn pulse_key(&mut self, key: Key) -> Result<()> {
         self.press_key(key)?;
         self.release_key(key)?;
+        if self.leave_on_pulse {
+            self.foreground = 55;
+        }
         if let Some(callback) = self.on_pulse.take() {
             callback();
         }
@@ -96,6 +118,26 @@ impl Platform for Fake {
     fn foreground(&self) -> isize {
         self.foreground
     }
+    fn locked_client(&self) -> Option<[i32; 4]> {
+        self.locked_bounds.map(|g| g.client)
+    }
+    fn geometry(&self, _: isize) -> Option<crate::worker::Geometry> {
+        self.bounds
+    }
+    fn is_game(&self, hwnd: isize) -> bool {
+        hwnd == 42 && self.game_pid.is_some()
+    }
+    fn lock_game(&mut self, hwnd: isize) -> Result<()> {
+        if !self.is_game(hwnd) {
+            return Err(Error::Foreground);
+        }
+        self.locked_bounds = self.bounds;
+        self.locked = Some((hwnd, self.game_pid.ok_or(Error::Foreground)?));
+        Ok(())
+    }
+    fn unlock_game(&mut self) {
+        self.locked = None;
+    }
     fn own_window(&self, window: isize) -> bool {
         window == 99
     }
@@ -113,6 +155,7 @@ impl Platform for Fake {
 
 fn action(kind: Kind, duration: u64, gap: u64) -> Action {
     Action {
+        relative: false,
         kind,
         duration,
         gap,
@@ -338,6 +381,8 @@ fn worker_with_foreground_notifications(foreground_notifications: bool) -> Worke
     Worker::new(
         Fake {
             foreground: 42,
+            game_pid: Some(101),
+            bounds: Some(Default::default()),
             ..Fake::default()
         },
         supported,
@@ -349,7 +394,6 @@ fn profile(bindings: HashMap<Key, Vec<Action>>) -> Profile {
     Profile {
         bindings,
         suppress: true,
-        pause_on_focus_loss: true,
     }
 }
 fn events(w: &Worker<Fake>) -> Vec<Event> {
@@ -973,27 +1017,19 @@ fn key_capture_expires_and_respects_cancellation_before_queue_drain() {
 
 #[test]
 fn key_up_checks_focus_before_restoring_but_always_pairs() {
-    for pause in [true, false] {
-        let mut w = worker();
-        let mut plan = profile(HashMap::from([(
-            81,
-            vec![action(Kind::Visit((505, 610)), 16, 16), repeat()],
-        )]));
-        plan.pause_on_focus_loss = pause;
-        w.command(Command::Start(plan, 42, w.shared.invalidate()));
-        w.platform.cursor = Some((35, 40));
-        assert!(w.key(81, true));
-        w.platform.foreground = 52;
-        assert!(w.key(81, false));
-        w.foreground_changed();
-        if pause {
-            assert_eq!(w.platform.events, ["down:505,610", "up"]);
-            assert_eq!(events(&w).last().unwrap().reason, Reason::Focus as i32);
-        } else {
-            assert_eq!(w.platform.events, ["down:505,610", "up", "move:35,40"]);
-        }
-        assert!(!w.key(81, false));
-    }
+    let mut w = worker();
+    enable(
+        &mut w,
+        HashMap::from([(81, vec![action(Kind::Visit((505, 610)), 16, 16), repeat()])]),
+    );
+    w.platform.cursor = Some((35, 40));
+    assert!(w.key(81, true));
+    w.platform.foreground = 52;
+    assert!(w.key(81, false));
+    w.foreground_changed();
+    assert_eq!(w.platform.events, ["down:505,610", "up"]);
+    assert_eq!(events(&w).last().unwrap().reason, Reason::Focus as i32);
+    assert!(!w.key(81, false));
 }
 
 #[test]
@@ -1334,14 +1370,18 @@ fn f6_and_record_alias_sample_once_per_press_without_stealing_clicks() {
     for key in [0x75, 70] {
         w.command(w.shared.request_capture(Capture::Point { request: 3 }));
         events(&w);
+        w.platform.bounds.as_mut().unwrap().client = [-100, 20, 200, 100];
         w.platform.cursor = Some((-42, 80));
         assert!(w.key(key, true));
+        w.platform.bounds.as_mut().unwrap().client = [0, 30, 500, 400];
         w.platform.cursor = Some((44, 91));
         assert!(w.key(key, true));
         assert!(w.key(key, false));
         press(&mut w, key);
         let log = events(&w);
         assert_eq!(log.len(), 4);
+        assert_eq!(log[1].client, [-100, 20, 200, 100]);
+        assert_eq!(log[3].client, [0, 30, 500, 400]);
         assert_eq!((log[1].kind, log[1].x, log[1].y), (POINT, -42, 80));
         assert_eq!((log[3].kind, log[3].x, log[3].y), (POINT, 44, 91));
         assert_eq!(w.service(), None);
@@ -1364,6 +1404,7 @@ fn toolbar_recording_accepts_an_external_click_and_preserves_the_pair_after_stop
     w.command(Command::Shortcuts(0x178, 0));
     w.command(w.shared.request_capture(Capture::Point { request: 17 }));
     assert_eq!(w.service(), Some(Duration::from_secs(15)));
+    w.platform.bounds.as_mut().unwrap().client = [-500, 40, 1200, 720];
     assert!(w.mouse_button(1, true, (-112, 86)));
     press(&mut w, 0x7b);
     assert!(w.mouse_button(1, false, (0, 0)));
@@ -1374,6 +1415,7 @@ fn toolbar_recording_accepts_an_external_click_and_preserves_the_pair_after_stop
         .collect();
     assert_eq!(recorded.len(), 1);
     let p = recorded[0];
+    assert_eq!((p.window, p.client), (42, [-500, 40, 1200, 720]));
     assert_eq!((p.request, p.x, p.y), (17, -112, 86));
     assert_ne!(p.ticket, w.shared.ticket());
     assert!(w.platform.events.is_empty());
@@ -1714,4 +1756,312 @@ mod reentrant {
         assert!(w.key(49, false));
         assert!(w.platform.events.is_empty());
     }
+}
+
+#[test]
+fn wrong_application_rejects_hotkey_and_countdown_without_intercepting_macros() {
+    for hotkey in [false, true] {
+        let mut w = worker();
+        w.platform.game_pid = None;
+        let ticket = if hotkey {
+            press(&mut w, 0x77);
+            events(&w)[0].ticket
+        } else {
+            w.shared.invalidate()
+        };
+        w.command(Command::Start(profile(simple()), 42, ticket));
+        let log = events(&w);
+        assert_eq!(log.len(), 1);
+        assert_eq!(
+            (log[0].kind, log[0].reason),
+            (ERROR, Reason::Foreground as i32)
+        );
+        assert!(!w.key(69, true));
+        assert!(!w.key(69, false));
+        assert!(w.platform.events.is_empty());
+        assert!(w.platform.locked.is_none());
+    }
+}
+
+#[test]
+fn reused_window_or_exited_game_stops_and_cannot_auto_resume() {
+    for pid in [None, Some(102)] {
+        let mut w = worker();
+        enable(&mut w, simple());
+        assert!(w.key(69, true));
+        w.platform.game_pid = pid;
+        w.foreground_changed();
+        assert_eq!(events(&w)[0].reason, Reason::Focus as i32);
+        assert_eq!(w.platform.events.last().unwrap(), "up");
+        assert!(w.key(69, false));
+        w.platform.game_pid = Some(101);
+        assert!(!w.key(69, true));
+        assert!(w.platform.locked.is_none());
+    }
+}
+
+#[test]
+fn alt_tab_during_selection_cancels_even_zero_gap_click() {
+    let mut w = worker();
+    enable(&mut w, HashMap::from([(49, spam(49))]));
+    w.platform.leave_on_pulse = true;
+    assert!(w.key(49, true));
+    assert!(w.key(49, false));
+    assert_eq!(w.platform.events, ["key-down:49", "key-up:49"]);
+    assert!(w.action_deadline().is_none());
+    assert!(w.platform.locked.is_none());
+}
+
+#[test]
+fn another_window_under_click_or_hold_never_receives_mouse_output() {
+    for step in [
+        Kind::PulseClick,
+        Kind::Here,
+        Kind::Visit((1, 2)),
+        Kind::Hold((3, 4)),
+        Kind::Click((5, 6)),
+        Kind::Move((7, 8)),
+        Kind::Position((9, 10)),
+    ] {
+        let mut w = worker();
+        enable(&mut w, HashMap::from([(69, vec![action(step, 10, 0)])]));
+        w.platform.hit = Some(77);
+        assert!(w.key(69, true));
+        assert_eq!(events(&w)[0].reason, Reason::OutsideGame as i32);
+        assert!(w.platform.events.is_empty());
+        assert!(w.key(69, false));
+    }
+}
+
+fn switch_to_game(w: &mut Worker<Fake>) -> Event {
+    w.platform.foreground = 52;
+    w.foreground_changed();
+    w.observe_foreground();
+    assert!(events(w).is_empty());
+    w.platform.foreground = 42;
+    w.foreground_changed();
+    w.observe_foreground();
+    w.observe_foreground();
+    let requests = events(w);
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        (requests[0].kind, requests[0].window),
+        (crate::worker::GAME_FOCUSED, 42)
+    );
+    requests[0]
+}
+
+#[test]
+fn first_focus_and_refocus_auto_enable_without_resuming_held_key() {
+    for notifications in [false, true] {
+        let mut w = worker_with_foreground_notifications(notifications);
+        assert_eq!(
+            w.observe_foreground(),
+            if notifications { None } else { Some(ms(250)) }
+        );
+        assert!(events(&w).is_empty());
+        let start = switch_to_game(&mut w);
+        w.command(Command::AutoStart(profile(simple()), 42, start.ticket));
+        assert_eq!(events(&w)[0].kind, RUNNING);
+        assert!(w.key(69, true));
+        w.platform.foreground = 52;
+        w.foreground_changed();
+        assert_eq!(events(&w)[0].reason, Reason::Focus as i32);
+        assert_eq!(w.platform.events, ["down:100,200", "up"]);
+        let again = switch_to_game(&mut w);
+        w.command(Command::AutoStart(profile(simple()), 42, again.ticket));
+        assert_eq!(events(&w)[0].kind, RUNNING);
+        assert!(w.key(69, true));
+        assert!(w.key(69, false));
+        assert_eq!(w.platform.events.len(), 2);
+        assert!(w.key(69, true));
+        assert_eq!(w.platform.events.len(), 3);
+    }
+}
+
+#[test]
+fn manual_pause_or_emergency_latches_until_explicit_enable() {
+    for key in [0x77, 0x7b, 0x78] {
+        let mut w = worker();
+        enable(&mut w, simple());
+        if key == 0x78 {
+            w.key(162, true);
+        }
+        press(&mut w, key);
+        w.key(162, false);
+        assert_eq!(events(&w)[0].kind, STOPPED);
+        for fg in [52, 42] {
+            w.platform.foreground = fg;
+            w.foreground_changed();
+            w.observe_foreground();
+        }
+        w.command(Command::AutoStart(profile(simple()), 42, w.shared.ticket()));
+        assert!(events(&w).is_empty());
+        enable(&mut w, simple());
+        assert!(w.key(69, true));
+    }
+}
+
+#[test]
+fn delayed_auto_response_cannot_override_emergency_or_changed_foreground() {
+    for emergency in [false, true] {
+        let mut w = worker();
+        let request = switch_to_game(&mut w);
+        if emergency {
+            press(&mut w, 0x7b);
+            assert_eq!(events(&w)[0].reason, Reason::F12 as i32);
+        } else {
+            w.platform.foreground = 52;
+        }
+        w.command(Command::AutoStart(profile(simple()), 42, request.ticket));
+        assert!(events(&w).is_empty());
+        assert!(!w.key(69, true));
+        assert!(w.platform.events.is_empty());
+    }
+}
+
+#[test]
+fn no_auto_start_during_recording_or_outside_game() {
+    let mut w = worker();
+    w.platform.game_pid = None;
+    for fg in [52, 42] {
+        w.platform.foreground = fg;
+        w.observe_foreground();
+    }
+    assert!(events(&w).is_empty());
+    w.platform.game_pid = Some(101);
+    w.platform.foreground = 52;
+    w.command(w.shared.request_capture(Capture::Point { request: 7 }));
+    events(&w);
+    w.platform.foreground = 42;
+    w.observe_foreground();
+    w.command(Command::AutoStart(profile(simple()), 42, w.shared.ticket()));
+    assert!(events(&w).is_empty());
+    assert!(w.mouse_button(1, true, (17, 18)));
+    assert!(w.mouse_button(1, false, (17, 18)));
+    w.observe_foreground();
+    assert!(events(&w)
+        .iter()
+        .all(|e| e.kind != RUNNING && e.kind != crate::worker::GAME_FOCUSED));
+}
+
+#[test]
+fn changed_window_or_monitor_cancels_hold_and_waits_for_stable_bounds() {
+    for monitor in [false, true] {
+        for edge in 0..4 {
+            let mut w = worker_with_foreground_notifications(true);
+            enable(&mut w, simple());
+            assert!(w.key(69, true));
+            w.foreground_changed();
+            assert!(events(&w).is_empty());
+            let bounds = w.platform.bounds.as_mut().unwrap();
+            if monitor {
+                bounds.monitor[edge] -= 10;
+            } else {
+                bounds.window[edge] += 10;
+            }
+            w.foreground_changed();
+            assert_eq!(events(&w)[0].reason, Reason::GeometryChanged as i32);
+            assert_eq!(w.platform.events, ["down:100,200", "up"]);
+            assert!(w.key(69, false));
+            assert_eq!(w.observe_foreground(), Some(ms(150)));
+            w.platform.time = ms(150);
+            w.platform.bounds.as_mut().unwrap().window[3] += 10;
+            assert_eq!(w.observe_foreground(), Some(ms(300)));
+            assert!(events(&w).is_empty());
+            w.platform.time = ms(300);
+            w.observe_foreground();
+            let request = events(&w)[0];
+            assert_eq!(request.kind, crate::worker::GAME_FOCUSED);
+            w.command(Command::AutoStart(profile(simple()), 42, request.ticket));
+            assert_eq!(events(&w)[0].kind, RUNNING);
+            assert_eq!(w.platform.events.len(), 2);
+        }
+    }
+}
+
+#[test]
+fn missing_geometry_cancels_delayed_click_and_emergency_cancels_rearm() {
+    let mut w = worker();
+    enable(
+        &mut w,
+        HashMap::from([(
+            69,
+            vec![
+                action(Kind::Pulse(49), 1, 10),
+                action(Kind::PulseClick, 1, 16),
+                repeat(),
+            ],
+        )]),
+    );
+    assert!(w.key(69, true));
+    w.platform.bounds = None;
+    w.platform.time = ms(10);
+    w.service();
+    assert_eq!(w.platform.events, ["key-down:49", "key-up:49"]);
+    assert_eq!(events(&w)[0].reason, Reason::GeometryChanged as i32);
+    w.platform.time = ms(500);
+    w.observe_foreground();
+    assert!(events(&w).is_empty());
+    press(&mut w, 0x7b);
+    events(&w);
+    w.platform.bounds = Some(Default::default());
+    w.platform.time = ms(1000);
+    w.observe_foreground();
+    assert!(events(&w).is_empty());
+    assert!(w.key(69, false));
+}
+
+#[test]
+fn resizing_during_point_capture_discards_old_request() {
+    let mut w = worker();
+    w.command(w.shared.request_capture(Capture::Point { request: 25 }));
+    events(&w);
+    w.observe_foreground();
+    assert!(w.platform.locked.is_some());
+    w.platform.bounds.as_mut().unwrap().window[0] -= 1;
+    w.service();
+    assert_eq!(events(&w)[0].reason, Reason::CaptureCancelled as i32);
+    assert!(!w.mouse_button(1, true, (1, 2)));
+    assert!(!w.mouse_button(1, false, (1, 2)));
+    assert!(events(&w).is_empty());
+}
+
+#[test]
+fn client_change_releases_then_rebinds_the_original_plan() {
+    let mut w = worker_with_foreground_notifications(true);
+    let mut target = hold(250_000, 750_000);
+    target.relative = true;
+    let plan = HashMap::from([(69, vec![target]), (70, vec![hold(200, 300)])]);
+    w.platform.bounds.as_mut().unwrap().client = [100, 50, 801, 401];
+    enable(&mut w, plan.clone());
+    assert!(w.key(69, true));
+    assert_eq!(w.platform.events, ["down:300,350"]);
+    for (client, expected) in [
+        ([-900, 10, 801, 401], "down:-700,310"),
+        ([0, 0, 1920, 1080], "down:480,809"),
+        ([0, 0, 2560, 1440], "down:640,1079"),
+        ([100, 50, 801, 401], "down:300,350"),
+    ] {
+        w.platform.events.clear();
+        w.platform.bounds.as_mut().unwrap().client = client;
+        w.foreground_changed();
+        assert_eq!(events(&w)[0].reason, Reason::GeometryChanged as i32);
+        assert!(w.key(69, false));
+        assert_eq!(w.platform.events, ["up"]);
+        w.platform.time = w.observe_foreground().unwrap();
+        w.observe_foreground();
+        let request = events(&w)[0];
+        assert_eq!(request.kind, crate::worker::GAME_FOCUSED);
+        w.command(Command::AutoStart(
+            profile(plan.clone()),
+            42,
+            request.ticket,
+        ));
+        assert_eq!(events(&w)[0].kind, RUNNING);
+        assert!(w.key(69, true));
+        assert_eq!(w.platform.events, ["up", expected]);
+    }
+    assert!(w.key(70, true));
+    assert_eq!(w.platform.events.last().unwrap(), "move:200,300");
 }

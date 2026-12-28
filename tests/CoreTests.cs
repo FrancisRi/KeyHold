@@ -34,9 +34,59 @@ internal static class CoreTests
     }
     public static int Main()
     {
-        try { BattleChecks(); Run(); return 0; }
+        try { ClientCoordinates(); BattleChecks(); Run(); return 0; }
         catch (Exception ex) { Console.WriteLine(ex.Message); return 1; }
     }
+    private static void ClientCoordinates()
+    {
+        var area = new ClientArea { Left = -500, Top = 100, Width = 801, Height = 401 };
+        Check(area.Normalize(-500, 100).X == 0 && area.Normalize(300, 500).Y == 1, "client edge pixels");
+        Throws(() => area.Normalize(301, 100), "right border rejected");
+        Throws(() => area.Normalize(0, 99), "title bar rejected");
+        Throws(() => default(ClientArea).Normalize(0, 0), "missing client rejected");
+        Throws(() => GamePoint.Parse("45%", "30"), "cannot mix units on two axes");
+        Throws(() => GamePoint.Parse("100.01%", "30%"), "percent out of range");
+        Check(GamePoint.Parse("-215", "145").Client == null, "integers retain legacy pixel meaning");
+        foreach (int size in new[] { 1280, 1920, 2560, 3840, 7680 })
+        {
+            var rect = new ClientArea { Left = -size, Top = 0, Width = size, Height = 1080 };
+            for (int i = 0; i < size; i++)
+            {
+                var u = rect.Normalize(i - size, 0);
+                int packed = ClientPoint.Pack(GamePoint.Parse(ClientPoint.Format(u.X), "0%").Client.X);
+                if (((long)packed * (size - 1) + 500000) / 1000000 != i)
+                    throw new Exception("Pixel changed after percent edit");
+            }
+            Check(true, "pixel round trip " + size);
+        }
+        var p = MakeProfile(true);
+        p.Macros[0].BeforeActions.Add(new MacroAction { Kind = "Move", X = -100, Y = 300 });
+        p.Macros[0].BeforeActions.Add(new MacroAction { Kind = "KeyTap" });
+        p.Macros[0].AfterActions.Add(new MacroAction { Kind = "Move", X = 300, Y = 500 });
+        p.Macros[1].Enabled = false;
+        p.Battle = new BattleSettings { Left = -350, Top = 380, Right = 160, Bottom = 501 };
+        Throws(() => ClientMigration.Convert(p, area), "out-of-bounds calibration aborts entire migration");
+        Check(p.Macros[0].Client == null && p.Macros[0].BeforeActions[0].Client == null &&
+            p.Battle.ClientTopLeft == null, "conversion failure leaves source unchanged");
+        p.Battle.Bottom = 500;
+        var migrated = ClientMigration.Convert(p, area);
+        var loaded = ProfileStore.Deserialize(ProfileStore.Serialize(migrated));
+        var m = loaded.Macros[0];
+        Check(loaded.Version == 4 && m.Client.X == .75 && m.Client.Y == .25 && loaded.Macros[1].Client.X == .25,
+            "v4 stores client fractions and includes disabled rows");
+        Check(m.BeforeActions[0].Client.X == .5 && m.BeforeActions[1].Client == null && m.AfterActions[0].Client.Y == 1,
+            "extra coordinates migrate without changing keyboard actions");
+        Check(loaded.Battle.ClientTopLeft.Y == .7 && loaded.Battle.ClientBottomRight.Y == 1 &&
+            loaded.Battle.Calibrated, "hand calibration survives v4 reload");
+        var convertedAgain = ClientMigration.Convert(loaded, new ClientArea { Width = 1920, Height = 1080 });
+        Check(convertedAgain.Macros[0].Client.X == .75 && convertedAgain.Battle.ClientTopLeft.Y == .7,
+            "conversion never transforms a normalized point twice");
+        Throws(() => ProfileStore.Deserialize("""{"Version":4,"Macros":[{"Key":"E","Client":{"X":0.1}}]}"""), "missing Y rejected");
+        Throws(() => ProfileStore.Deserialize("""{"Version":4,"Macros":[{"Key":"E","Client":{"X":2,"Y":0.1}}]}"""), "invalid unit rejected");
+        loaded.Battle.ClientBottomRight = null;
+        Throws(loaded.Validate, "mixed calibration units rejected");
+    }
+
     private static void BattleChecks()
     {
         var p = MakeProfile(true);
@@ -202,7 +252,7 @@ internal static class CoreTests
         for (int i = 0; i < 15; i++) max.Macros.Add(new Macro { Key = ((char)('A' + i)).ToString() });
         max.Validate(); Check(max.Macros.Count == 15, "15 macros accepted");
         max.Macros.Add(new Macro { Key = "P" }); Throws(delegate { max.Validate(); }, "16 macros rejected");
-        Profile badVersion = MakeProfile(true); badVersion.Version = 4; Throws(delegate { badVersion.Validate(); }, "unsupported schema rejected");
+        Profile badVersion = MakeProfile(true); badVersion.Version = 5; Throws(delegate { badVersion.Validate(); }, "unsupported schema rejected");
         Profile badName = MakeProfile(true); badName.Name = " "; Throws(delegate { badName.Validate(); }, "empty name rejected");
 
         e.Configure(MakeProfile(true)); e.Start(); m.FailPress = true;

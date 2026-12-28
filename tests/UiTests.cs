@@ -94,12 +94,15 @@ internal static partial class UiTests
     }
     private static void CheckLanguageBounds(MainForm form)
     {
-        foreach (string field in new string[] { "suppress", "pauseFocus", "sound" })
+        foreach (string field in new string[] { "suppress", "sound" })
         {
             CheckBox toggle = Field<CheckBox>(form, field);
             Check(toggle.Width >= TextRenderer.MeasureText(toggle.Text, toggle.Font).Width + (int)(52 * toggle.DeviceDpi / 96F)
                 && toggle.Parent.ClientRectangle.Contains(toggle.Bounds), "all settings toggle captions fit at minimum size: " + field);
         }
+        Label gameLock = Field<Label>(form, "gameLock");
+        Check(gameLock.Text.Contains("BlueArchive.exe") && gameLock.Parent.ClientRectangle.Contains(gameLock.Bounds),
+            "fixed foreground restriction fits at minimum size");
         ComboBox picker = Field<ComboBox>(form, "language");
         Font original = picker.Font;
         using (Font larger = new Font(original.FontFamily, original.Size * 1.25F, original.Style))
@@ -425,8 +428,11 @@ internal static partial class UiTests
     private static void TestWorkerBridge()
     {
         TestPresets();
+        var focus = KeyboardWorker.Decode(new WorkerNativeEvent { Kind = 9, Window = new IntPtr(42), Ticket = 17 });
+        Check(focus.Kind == "gameFocused" && focus.StartVersion == 17 && focus.Window == new IntPtr(42),
+            "game foreground notification keeps window and ticket");
         Type api = typeof(KeyboardWorker).GetNestedType("Api", BindingFlags.NonPublic);
-        Check((uint)api.GetMethod("kh_abi_version").Invoke(null, null) == 6u,
+        Check((uint)api.GetMethod("kh_abi_version").Invoke(null, null) == 8u,
             "actual Rust DLL loads without starting a hook");
         bool besideRunner = false;
         using (System.Diagnostics.Process process = System.Diagnostics.Process.GetCurrentProcess())
@@ -434,8 +440,8 @@ internal static partial class UiTests
                 if (String.Equals(module.FileName, System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "keyhold_worker.dll"),
                     StringComparison.OrdinalIgnoreCase)) { besideRunner = true; break; }
         Check(besideRunner, "native component is resolved next to the test executable rather than the working directory");
-        Check(Marshal.SizeOf(typeof(WorkerHand)) == 40 && Marshal.SizeOf(typeof(WorkerBinding)) == 12 && Marshal.SizeOf(typeof(WorkerStep)) == 24 &&
-            Marshal.SizeOf(typeof(WorkerNativeEvent)) == 48, "managed layout matches the Rust x64 ABI");
+        Check(Marshal.SizeOf(typeof(WorkerHand)) == 40 && Marshal.SizeOf(typeof(WorkerBinding)) == 12 && Marshal.SizeOf(typeof(WorkerStep)) == 28 &&
+            Marshal.SizeOf(typeof(WorkerNativeEvent)) == 64, "managed layout matches the Rust x64 ABI");
         Profile profile = new Profile { SuppressKeys = false, PauseOnFocusLoss = false };
         Macro macro = new Macro { Key = "E", X = -100, Y = 250, MainDurationMs = 45, AfterMainDelayMs = 11 };
         macro.BeforeActions.Add(new MacroAction { Key = "1", DurationMs = 40, DelayAfterMs = 10 });
@@ -444,12 +450,23 @@ internal static partial class UiTests
         profile.Macros.Add(new Macro { Key = "F", Enabled = false });
         WorkerSnapshot snapshot = new WorkerSnapshot(profile);
         Check(snapshot.Bindings.Length == 1 && snapshot.Bindings[0].Key == 69 && snapshot.Bindings[0].First == 0 &&
-            snapshot.Bindings[0].Count == 3 && snapshot.Suppress == 0 && snapshot.PauseOnFocusLoss == 0,
-            "bridge copies only enabled bindings and independent profile options");
+            snapshot.Bindings[0].Count == 3 && snapshot.Suppress == 0,
+            "bridge copies enabled bindings and the interception option");
         Check(snapshot.Steps[0].Kind == 1 && snapshot.Steps[0].Key == 49 && snapshot.Steps[0].Gap == 10 &&
             snapshot.Steps[1].Kind == 4 && snapshot.Steps[1].X == -100 && snapshot.Steps[1].Duration == 45 &&
             snapshot.Steps[1].Gap == 11 && snapshot.Steps[2].Kind == 3 && snapshot.Steps[2].X == -10,
             "bridge preserves prefix, main and postfix coordinates and timing");
+        var captured = KeyboardWorker.Decode(new WorkerNativeEvent { Kind = 5, X = -200, Y = 250,
+            Client = new ClientArea { Left = -400, Top = 150, Width = 801, Height = 201 } });
+        Check(captured.Position.ToString() == "(25%, 50%)", "F6 uses the sampled client origin and dimensions");
+        macro.Position = captured.Position;
+        var mixed = new WorkerSnapshot(profile);
+        Check(mixed.Steps[0].Relative == 0 && mixed.Steps[1].Relative == 1 &&
+            mixed.Steps[1].X == 250000 && mixed.Steps[1].Y == 500000 &&
+            mixed.Steps[2].Relative == 0 && mixed.Steps[2].X == -10, "mixed client and legacy action plan");
+        macro.AfterActions[0].Position = GamePoint.Parse("50%", "100%");
+        Check(new WorkerSnapshot(profile).Steps[2].Y == 1000000, "normalized extra move");
+        macro.Position = new GamePoint(-100, 250);
         macro.AfterActions.Clear();
         Check(new WorkerSnapshot(profile).Steps[1].Gap == 0 && snapshot.Steps.Length == 3,
             "main action has no trailing gap without postfix; snapshots are independent");
@@ -473,6 +490,22 @@ internal static partial class UiTests
         Check(snapshot.Hand.Count == 3 && snapshot.Hand.Key1 == 51 && snapshot.Hand.Key3 == 49 &&
             snapshot.Steps[0].Kind == 9 && snapshot.Steps[1].X == -100 && snapshot.Steps[1].Gap == 16 &&
             snapshot.Steps[2].Kind == 7 && snapshot.Steps[3].Kind == 8, "hand selection and target return plan");
+        b.ClientTopLeft = GamePoint.Parse("10%", "70%").Client;
+        b.ClientBottomRight = GamePoint.Parse("40%", "90%").Client;
+        mixed = new WorkerSnapshot(profile);
+        Check(mixed.Hand.Left == 100000 && mixed.Hand.Bottom == 900000 && mixed.Steps[0].Relative == 1 &&
+            mixed.Steps[1].Relative == 0, "hand and target units are independent");
+        macro.Position = GamePoint.Parse("25%", "75%");
+        foreach (var mode in new[] { Technique.HandTarget, Technique.FixedHold, Technique.PointReturn })
+        {
+            macro.Technique = mode;
+            var targets = new WorkerSnapshot(profile).Steps.Where(s => s.Kind is 2 or 4 or 6 or 13).ToArray();
+            Check(targets.Length == (mode == Technique.PointReturn ? 2 : 1) &&
+                targets.All(s => s.Relative == 1 && s.X == 250000 && s.Y == 750000), "client target " + mode);
+        }
+        macro.Technique = Technique.HandTarget;
+        macro.Position = new GamePoint(-100, 250);
+        b.ClientTopLeft = b.ClientBottomRight = null;
         b.Slots = 5;
         Check(new WorkerSnapshot(profile).Hand.Key1 == 53, "reverse five-slot layout");
         macro.Technique = Technique.PausePlay;
@@ -506,7 +539,7 @@ internal static partial class UiTests
         L.Language = "en";
         WorkerEvent stopped = KeyboardWorker.Decode(new WorkerNativeEvent { Kind = 3, Reason = 11, Cue = 3, Ticket = 23 });
         Check(stopped.Reason == WorkerReason.F12 && stopped.Cue == FeedbackCue.Emergency && stopped.StartVersion == 23 &&
-            stopped.Text == "Emergency stop: mouse released (F12).", "typed emergency event preserves localized UI feedback and ticket");
+            stopped.Text == "F12 emergency stop. Inputs released. Press F8 in game to resume.", "typed emergency event preserves localized UI feedback and ticket");
         L.Language = "zh-CN";
     }
     private static void TestWorkerNotifications()
@@ -608,8 +641,8 @@ internal static partial class UiTests
         }
         Macro source = new Macro { Key = "X", X = 800, Y = 600 };
         source.BeforeActions.Add(new MacroAction { Key = "1" });
-        Action<int, int> point = null;
-        using (MacroEditor dialog = new MacroEditor(source, delegate(Action<int, int> receive) { point = receive; }, delegate { point = null; }))
+        Action<GamePoint> point = null;
+        using (MacroEditor dialog = new MacroEditor(source, delegate(Action<GamePoint> receive) { point = receive; }, delegate { point = null; }))
         {
             ShowPreview(dialog); CheckHeadings(dialog); CheckNumberThemes(dialog); CheckMinimumCommands(dialog);
             DataGridView before = Field<DataGridView>(dialog, "before"), after = Field<DataGridView>(dialog, "after");
@@ -640,7 +673,9 @@ internal static partial class UiTests
             after.CurrentCell = after.Rows[0].Cells["kind"];
             Call(dialog, "PrepareCapture", after);
             Check(point != null, "coordinate action can request non-focusing F6 capture");
-            point(-555, 666);
+            point(GamePoint.Parse("23.4567%", "78%"));
+            Check((string)after.Rows[0].Cells["x"].Value == "23.4567%", "normalized action capture retains precision");
+            point(new GamePoint(-555, 666));
             Check(Convert.ToInt32(after.Rows[0].Cells["x"].Value) == -555 && Convert.ToInt32(after.Rows[0].Cells["y"].Value) == 666, "F6 receiver fills the selected action coordinates");
             FluentTabs tabs = Field<FluentTabs>(dialog, "tabs");
             tabs.SelectedIndex = 1;
@@ -676,7 +711,7 @@ internal static partial class UiTests
             Check(dialog.Result.AfterActions.Count == 2 && dialog.Result.AfterActions[0].Kind == "Move" && dialog.Result.AfterActions[1].X == -555, "ordered extra coordinates are retained");
             Check(dialog.Result.AfterActions.TrueForAll(a => a.Key == ""), "saved coordinate actions contain no irrelevant keyboard binding");
         }
-        using (MacroEditor plain = new MacroEditor(new Macro { Key = "X" }, delegate(Action<int, int> receive) { }, delegate { }))
+        using (MacroEditor plain = new MacroEditor(new Macro { Key = "X" }, delegate(Action<GamePoint> receive) { }, delegate { }))
         {
             ComboBox mode = Field<ComboBox>(plain, "mode");
             NumericUpDown duration = Field<NumericUpDown>(plain, "mainDuration");
@@ -696,13 +731,13 @@ internal static partial class UiTests
         }
         Macro legacy = new Macro { Key = "X", MouseMode = "Click" };
         legacy.AfterActions.Add(new MacroAction { Kind = "Click", Key = "Q" });
-        using (MacroEditor loaded = new MacroEditor(legacy, delegate(Action<int, int> receive) { }, delegate { }))
+        using (MacroEditor loaded = new MacroEditor(legacy, delegate(Action<GamePoint> receive) { }, delegate { }))
         {
             DataGridView after = Field<DataGridView>(loaded, "after");
             Check(Convert.ToString(after.Rows[0].Cells["key"].Value) == "", "loaded legacy coordinate action hides stale key values");
             Check(legacy.AfterActions[0].Key == "Q", "loading the editor does not mutate existing profile data");
         }
-        using (MacroEditor cancel = new MacroEditor(source, delegate(Action<int, int> receive) { }, delegate { }))
+        using (MacroEditor cancel = new MacroEditor(source, delegate(Action<GamePoint> receive) { }, delegate { }))
         {
             DataGridView before = Field<DataGridView>(cancel, "before");
             before.Rows[0].Cells["key"].Value = "Q";
@@ -727,7 +762,7 @@ internal static partial class UiTests
             CheckThemes(main, grid);
             CheckRestorePainting(main, grid);
             Check(grid.Rows.Count == 15 && Field<KeyboardWorker>(main, "worker") == null, "main-window preview has 15 rows without installing an input hook");
-            Check(Field<Button>(main, "start").Enabled && Field<Label>(main, "status").Text == L.T("已暂停。先配置按键和坐标，再切到目标应用按 F8。"), "redesigned main view starts paused with configuration available");
+            Check(Field<Button>(main, "start").Enabled && Field<Label>(main, "status").Text == L.T("已暂停。切到 BlueArchive.exe 游戏窗口后自动启用。"), "redesigned main view starts paused with configuration available");
             TestBattleWindows(main, args);
             Profile p = new Profile { Name = "我的工作配置" };
             Macro first = new Macro { Key = "X", X = 800, Y = 600, Label = "先点按 1，再执行原坐标", AfterMainDelayMs = 15 };
@@ -738,6 +773,13 @@ internal static partial class UiTests
             Call(main, "LoadProfile", p, null);
             Profile read = (Profile)typeof(MainForm).GetMethod("GetProfile", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(main, null);
             Check(read.Macros.Count == 3 && read.Macros[0].BeforeActions[0].Key == "1" && read.Macros[1].AfterActions[0].X == 1200, "new main layout preserves per-row customization through profile load and readback");
+            Call(main, "ApplyConversion", ClientMigration.Convert(read, new ClientArea { Width = 1601, Height = 1201 }));
+            var converted = (Profile)typeof(MainForm).GetMethod("GetProfile", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(main, null);
+            Check(converted.Macros[0].Client.X == .5 && converted.Macros[1].AfterActions[0].Client.X == .75 &&
+                Field<bool>(main, "dirty"), "bulk conversion updates both grid and hidden action data without saving");
+            Call(main, "LoadProfile", converted, null);
+            Check((string)grid.Rows[0].Cells["x"].Value == "50%", "normalized main coordinate survives grid reload");
+            Call(main, "LoadProfile", p, null);
             grid.Rows[3].Cells["key"].Value = "Q";
             read = (Profile)typeof(MainForm).GetMethod("GetProfile", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(main, null);
             Check(read.Macros[3].MainDurationMs == 7 && read.Macros[3].AfterMainDelayMs == 7 &&
@@ -759,6 +801,8 @@ internal static partial class UiTests
             language.SelectedIndex = L.Language == "en" ? 1 : 0; Application.DoEvents();
             if (args.Length > 0)
             {
+                converted.Macros[2].Position = GamePoint.Parse("99.9999%", "88.8888%");
+                Call(main, "LoadProfile", converted, null);
                 main.PreviewTheme(false); Render(main, System.IO.Path.ChangeExtension(args[0], ".main.png"));
                 main.PreviewTheme(true); Render(main, System.IO.Path.ChangeExtension(args[0], ".main-dark.png"));
                 main.Size = main.MinimumSize; Render(main, System.IO.Path.ChangeExtension(args[0], ".main-minimum.png"));

@@ -1,5 +1,17 @@
 # 更新记录
 
+## 0.7.0 — 2026-12-28 预发布版
+
+**游戏前台自动启停**　宏仅在 `BlueArchive.exe` 位于前台时运行。配置就绪后切入游戏自动启用，切出立即暂停并释放输入。手动暂停或急停后，回到游戏按 F8 恢复。
+
+**窗口移动和分辨率变化**　F6、单击录制、候选点、个性化动作、固定点位、点击后回位和手牌校准都支持客户区百分比。窗口移动、缩放或全屏分辨率变化时会取消当前动作，窗口稳定后自动重新计算落点。若游戏出现黑边或界面重排，请复核目标位置。
+
+**旧配置迁移**　v1～v3 配置仍可读取，整数坐标继续按桌面像素执行。先恢复原窗口位置和大小，在游戏内按 F6，再回到主窗口点「转换旧坐标」。核对后另存一份。旧版程序无法读取含百分比坐标的 v4 配置。
+
+**安装与验证**　退出旧版，将 `KeyHold-v0.7.0-win-x64.zip` 完整解压到新目录，运行 `KeyHold.exe`。请勿混用旧版 DLL。离线指南和示例随包提供。本版通过 85 项 Rust 常规测试、1 项 Windows 窗口测试和 1,938 项 C# 检查。真实游戏输入、独占全屏及跨屏 DPI 切换仍需实测。
+
+**English** · This pre-release limits macros to the foreground Blue Archive window. New points and hand calibration follow the game client area across moves and resolution changes. Restore the original window layout, press F6 in the game, then choose **Convert pixels** and save a copy. Keep the original profile for v0.6.1. Extract the complete Windows x64 ZIP into a new folder.
+
 ## 0.6.1 — 2026-12-26 发布，2026-12-28 更新
 
 **连点中换键、暂停和急停**　修复了后台正在发送选牌输入时，偶尔漏掉下一次按键的问题。此时按下另一技能键可接管连点，松开后立即重按同一键也会开始新一轮。F6、F8、F12 和自定义急停会取消尚未发出的点击。开启拦截时，首次按下、长按重复和松开沿用同一次拦截决定。

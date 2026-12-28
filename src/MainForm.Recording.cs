@@ -10,13 +10,13 @@ internal sealed partial class MainForm
     private sealed class Candidate
     {
         internal int Number;
-        internal Point Point;
-        public override string ToString() => $"#{Number}   ({Point.X}, {Point.Y})";
+        internal GamePoint Point;
+        public override string ToString() => $"#{Number}   {Point}";
     }
 
     private readonly ComboBox candidates = new FluentComboBox
     {
-        DropDownStyle = ComboBoxStyle.DropDownList, Width = 196, DropDownWidth = 255,
+        DropDownStyle = ComboBoxStyle.DropDownList, Width = 196, DropDownWidth = 305,
         Margin = new Padding(4, 6, 4, 0), AccessibleName = L.T("候选点位"), Placeholder = L.T("候选点位")
     };
     private Button applyPoint, removePoint, recordRow;
@@ -91,10 +91,12 @@ internal sealed partial class MainForm
 
     private void ReceiveRecording(WorkerEvent e)
     {
-        var point = new Point(e.X, e.Y);
+        if (e.Request != 0 && e.Request != recording?.Request) return;
+        if (e.Client.Valid) lastCapturedClient = e.Client;
+        var point = e.Position;
         if (e.Request != 0)
         {
-            if (recording is not { } target || e.Request != target.Request) return;
+            var target = recording.Value;
             recording = null;
             var row = grid.Rows[target.Row];
             if (!settingsOpen && editing == null && Enabled && !row.Cells["x"].ReadOnly &&
@@ -116,7 +118,7 @@ internal sealed partial class MainForm
         AddCandidate(point);
     }
 
-    private void AddCandidate(Point point)
+    private void AddCandidate(GamePoint point)
     {
         var item = new Candidate { Number = ++nextCandidate, Point = point };
         candidates.SelectedIndex = candidates.Items.Add(item);
@@ -199,12 +201,50 @@ internal sealed partial class MainForm
         status.Text = picked.Text;
     }
 
-    private void FillPoint(int index, Point point)
+    private void ConvertLegacyPoints()
+    {
+        var area = lastCapturedClient;
+        try
+        {
+            if (!area.Valid)
+                throw new ArgumentException(L.T("请先恢复取点时的游戏窗口位置和大小，在游戏内按 F6，再回来转换。"));
+            var draft = ClientMigration.Convert(GetProfile(), area);
+            if (MessageBox.Show(this, L.F("按最近取点的游戏客户区转换全部旧像素坐标？左上角 ({0}, {1})，大小 {2} × {3}。请确认与原取点时一致，转换后需手动保存。",
+                    area.Left, area.Top, area.Width, area.Height), L.T("转换旧坐标"),
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            ApplyConversion(draft);
+            status.Text = L.T("旧坐标已转换为客户区百分比，请核对后保存配置。");
+        }
+        catch (Exception ex) { Error(ex.Message); }
+    }
+
+    private void ApplyConversion(Profile draft)
+    {
+        loading = true;
+        try
+        {
+            battle = draft.Battle;
+            int next = 0;
+            foreach (DataGridViewRow row in grid.Rows)
+            {
+                if (string.IsNullOrEmpty(Convert.ToString(row.Cells["key"].Value))) continue;
+                var m = draft.Macros[next++];
+                RowEdited(row.Index);
+                row.Tag = m.Clone();
+                row.Cells["x"].Value = m.Position.DisplayX;
+                row.Cells["y"].Value = m.Position.DisplayY;
+            }
+        }
+        finally { loading = false; }
+        Changed(this, EventArgs.Empty);
+    }
+
+    private void FillPoint(int index, GamePoint point)
     {
         grid.EndEdit();
-        grid.Rows[index].Cells["x"].Value = point.X;
-        grid.Rows[index].Cells["y"].Value = point.Y;
-        picked.Text = L.F("第 {0} 行已取点：({1}, {2})", index + 1, point.X, point.Y);
+        grid.Rows[index].Cells["x"].Value = point.DisplayX;
+        grid.Rows[index].Cells["y"].Value = point.DisplayY;
+        picked.Text = L.F("第 {0} 行已取点：({1}, {2})", index + 1, point.DisplayX, point.DisplayY);
         Changed(this, EventArgs.Empty);
     }
 }

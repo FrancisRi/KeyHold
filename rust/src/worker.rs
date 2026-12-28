@@ -12,6 +12,7 @@ pub(crate) const POINT: i32 = 5;
 pub(crate) const KEY: i32 = 6;
 pub(crate) const PRESET_KEY: i32 = 7;
 pub(crate) const RECORDED: i32 = 8;
+pub(crate) const GAME_FOCUSED: i32 = 9;
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(15);
 const MAINTENANCE: Duration = Duration::from_millis(25);
 const IDLE_FOCUS_WATCHDOG: Duration = Duration::from_millis(250);
@@ -19,6 +20,8 @@ const IDLE_FOCUS_WATCHDOG: Duration = Duration::from_millis(250);
 #[repr(i32)]
 #[derive(Clone, Copy)]
 pub(crate) enum Reason {
+    SessionChanged = 5,
+    Suspend = 6,
     KeyCapture = 8,
     Focus = 9,
     F8 = 10,
@@ -38,6 +41,8 @@ pub(crate) enum Reason {
     Foreground = 27,
     Cursor = 28,
     Thread = 29,
+    OutsideGame = 30,
+    GeometryChanged = 31,
 }
 
 // HWND is pointer-sized; all other fields have explicit widths.
@@ -54,6 +59,7 @@ pub struct Event {
     pub key: i32,
     pub os_error: u32,
     pub request: i32,
+    pub client: [i32; 4],
 }
 
 impl Event {
@@ -80,6 +86,8 @@ impl Event {
                 Reason::OutsideDisplay
             }
             Error::Foreground => Reason::Foreground,
+            Error::OutsideGame => Reason::OutsideGame,
+            Error::GeometryChanged => Reason::GeometryChanged,
             Error::Cursor(code) => {
                 event.os_error = code;
                 Reason::Cursor
@@ -92,11 +100,11 @@ impl Event {
 pub(crate) struct Profile {
     pub bindings: HashMap<Key, Vec<Action>>,
     pub suppress: bool,
-    pub pause_on_focus_loss: bool,
 }
 
 pub(crate) enum Command {
     Start(Profile, isize, i32),
+    AutoStart(Profile, isize, i32),
     Stop(i32, bool, i32),
     Capture(Capture, i32),
     Shortcuts(Key, Key),
@@ -156,8 +164,73 @@ impl Shared {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Geometry {
+    // Physical desktop bounds, including negative origins on secondary displays.
+    pub window: [i32; 4],
+    pub client: [i32; 4], // screen origin, client width and height
+    pub monitor: [i32; 4],
+}
+
+pub(crate) fn inside_client([left, top, width, height]: [i32; 4], (x, y): Point) -> bool {
+    width > 1
+        && height > 1
+        && (0..i64::from(width)).contains(&(i64::from(x) - i64::from(left)))
+        && (0..i64::from(height)).contains(&(i64::from(y) - i64::from(top)))
+}
+
+// Bind a fresh copy of the numeric plan to the same client area that guards
+// every output. A resize discards the plan, never re-scales rounded pixels.
+fn resolve_action(action: &mut Action, client: [i32; 4]) -> Result<()> {
+    if !action.relative {
+        return Ok(());
+    }
+    fn axis(origin: i32, size: i32, value: i32) -> Result<i32> {
+        if size < 2 || !(0..=1_000_000).contains(&value) {
+            return Err(Error::OutsideGame);
+        }
+        let delta = (i64::from(size - 1) * i64::from(value) + 500_000) / 1_000_000;
+        origin.checked_add(delta as i32).ok_or(Error::OutsideGame)
+    }
+    let pixel = |(x, y): Point| -> Result<Point> {
+        Ok((
+            axis(client[0], client[2], x)?,
+            axis(client[1], client[3], y)?,
+        ))
+    };
+    match &mut action.kind {
+        Kind::Click(p) | Kind::Hold(p) | Kind::Move(p) | Kind::Visit(p) | Kind::Position(p) => {
+            *p = pixel(*p)?
+        }
+        Kind::HandKey(hand) => {
+            (hand.left, hand.top) = pixel((hand.left, hand.top))?;
+            (hand.right, hand.bottom) = pixel((hand.right, hand.bottom))?;
+            if !hand.valid() {
+                return Err(Error::OutsideGame);
+            }
+        }
+        _ => return Err(Error::OutsideGame),
+    }
+    action.relative = false;
+    Ok(())
+}
+
+const RESIZE_SETTLE: Duration = Duration::from_millis(150);
+
+struct Resize {
+    hwnd: isize,
+    bounds: Option<Geometry>,
+    due: Duration,
+}
+
 pub(crate) trait Platform: Output {
+    fn locked_client(&self) -> Option<[i32; 4]>;
+    fn geometry(&self, window: isize) -> Option<Geometry>;
     fn foreground(&self) -> isize;
+    // Resolve the process image only in a queued start command, never in a hook.
+    fn is_game(&self, window: isize) -> bool;
+    fn lock_game(&mut self, window: isize) -> Result<()>;
+    fn unlock_game(&mut self);
     fn own_window(&self, window: isize) -> bool;
     fn window_at(&self, point: Point) -> isize;
     fn validate_point(&self, point: Point) -> Result<()>;
@@ -273,8 +346,6 @@ pub(crate) struct Worker<P> {
     supported: [bool; 256],
     control_down: [bool; 256],
     control_swallowed: [bool; 256],
-    target: isize,
-    pause_on_focus_loss: bool,
     capture: Option<Capture>,
     capture_ticket: i32,
     capture_deadline: Option<Duration>,
@@ -285,6 +356,10 @@ pub(crate) struct Worker<P> {
     foreground_notifications: bool,
     last_maintenance: Option<Duration>,
     suspected_release: Option<Key>,
+    observed_window: isize,
+    manually_paused: bool,
+    resizing: Option<Resize>,
+    recording_window: Option<isize>,
 }
 
 impl<P: Platform> Worker<P> {
@@ -303,14 +378,17 @@ impl<P: Platform> Worker<P> {
             }
         }
         Self {
+            // Opening the configuration window never arms an existing foreground app.
+            observed_window: platform.foreground(),
+            manually_paused: false,
+            resizing: None,
+            recording_window: None,
             platform,
             shared,
             engine,
             supported,
             control_down,
             control_swallowed: [false; 256],
-            target: 0,
-            pause_on_focus_loss: true,
             capture: None,
             capture_ticket: 0,
             capture_deadline: None,
@@ -363,6 +441,9 @@ impl<P: Platform> Worker<P> {
     }
 
     fn cancel_capture(&mut self) {
+        if self.recording_window.take().is_some() {
+            self.platform.unlock_game();
+        }
         self.capture = None;
         self.capture_deadline = None;
     }
@@ -379,6 +460,9 @@ impl<P: Platform> Worker<P> {
         };
         self.stop_at(reason as i32, false, ticket)?;
         self.capture = Some(capture);
+        if matches!(capture, Capture::Point { .. }) {
+            self.observed_window = 0;
+        }
         self.capture_ticket = ticket;
         self.capture_deadline = Some(self.platform.now() + CAPTURE_TIMEOUT);
         Ok(())
@@ -389,7 +473,29 @@ impl<P: Platform> Worker<P> {
     }
 
     fn stop_at(&mut self, reason: i32, emergency: bool, ticket: i32) -> Result<()> {
+        if emergency
+            || [Reason::F8, Reason::SessionChanged, Reason::Suspend]
+                .iter()
+                .any(|r| *r as i32 == reason)
+        {
+            self.manually_paused = true;
+        }
+        self.resizing = None;
+        if reason == Reason::GeometryChanged as i32 {
+            let hwnd = self.platform.foreground();
+            self.resizing = Some(Resize {
+                hwnd,
+                bounds: self.platform.geometry(hwnd),
+                due: self.platform.now() + RESIZE_SETTLE,
+            });
+            self.observed_window = 0;
+        } else if reason == Reason::Focus as i32 {
+            self.observed_window = 0;
+        } else {
+            self.observed_window = self.platform.foreground();
+        }
         self.cancel_capture();
+        self.platform.unlock_game();
         self.engine.stop(&mut self.platform)?;
         self.report(
             Event {
@@ -403,9 +509,21 @@ impl<P: Platform> Worker<P> {
         Ok(())
     }
 
-    fn fail(&mut self, error: Error) {
+    fn fail(&mut self, mut error: Error) {
+        if error == Error::GeometryChanged && self.reported_running {
+            self.shared.invalidate();
+            match self.stop(Reason::GeometryChanged as i32, false) {
+                Ok(()) => return,
+                Err(cleanup) => error = cleanup,
+            }
+        }
+        if error == Error::Foreground && self.reported_running {
+            // A rapid switch away and back can happen during one zero-gap sequence.
+            self.observed_window = 0;
+        }
         self.shared.invalidate();
         self.cancel_capture();
+        self.platform.unlock_game();
         let _ = self.engine.stop(&mut self.platform);
         let mut event = Event::error(error);
         event.ticket = self.shared.ticket();
@@ -415,6 +533,7 @@ impl<P: Platform> Worker<P> {
     pub fn thread_failed(&mut self, os_error: u32) {
         self.shared.invalidate();
         self.cancel_capture();
+        self.platform.unlock_game();
         let _ = self.engine.stop(&mut self.platform);
         self.report(
             Event {
@@ -428,17 +547,24 @@ impl<P: Platform> Worker<P> {
         );
     }
 
-    fn start(&mut self, profile: Profile, target: isize, ticket: i32) -> Result<()> {
+    fn start(&mut self, mut profile: Profile, target: isize, ticket: i32) -> Result<()> {
         if self.shared.ticket() != ticket {
             return Ok(());
         }
         self.cancel_capture();
+        self.platform.unlock_game();
         self.engine.stop(&mut self.platform)?;
         if target == 0 || self.platform.own_window(target) || self.platform.foreground() != target {
             return Err(Error::Foreground);
         }
-        for actions in profile.bindings.values() {
+        self.platform.lock_game(target)?;
+        let client = self
+            .platform
+            .locked_client()
+            .ok_or(Error::GeometryChanged)?;
+        for actions in profile.bindings.values_mut() {
             for action in actions {
+                resolve_action(action, client)?;
                 match action.kind {
                     Kind::Position(p)
                     | Kind::Visit(p)
@@ -460,15 +586,19 @@ impl<P: Platform> Worker<P> {
                 self.engine.mark_down(key);
             }
         }
-        self.pause_on_focus_loss = profile.pause_on_focus_loss;
         if self.shared.ticket() != ticket {
+            self.platform.unlock_game();
             return Ok(());
         }
-        self.target = target;
+        self.platform.check_target(None)?;
         self.engine.start()?;
+        self.resizing = None;
+        self.observed_window = target;
+        self.manually_paused = false;
         self.report(
             Event {
                 kind: RUNNING,
+                client,
                 window: target,
                 ticket,
                 ..Event::default()
@@ -481,6 +611,19 @@ impl<P: Platform> Worker<P> {
     pub fn command(&mut self, command: Command) {
         let result = match command {
             Command::Start(profile, target, ticket) => self.start(profile, target, ticket),
+            Command::AutoStart(profile, target, ticket) => {
+                if self.resizing.is_some()
+                    || self.manually_paused
+                    || self.engine.enabled
+                    || self.capture.is_some()
+                    || self.engine.needs_release()
+                    || self.observed_window != target
+                    || self.platform.foreground() != target
+                {
+                    return;
+                }
+                self.start(profile, target, ticket)
+            }
             Command::Stop(reason, confirm, ticket) => self.stop_at(reason, confirm, ticket),
             Command::Shortcuts(stop, record) => {
                 self.stop_chord = stop;
@@ -496,13 +639,14 @@ impl<P: Platform> Worker<P> {
 
     fn check_focus(&mut self) -> Result<()> {
         if self.engine.enabled {
-            let fg = self.platform.foreground();
-            if fg == 0
-                || self.platform.own_window(fg)
-                || (self.pause_on_focus_loss && fg != self.target)
-            {
+            if let Err(error) = self.platform.check_target(None) {
                 self.shared.invalidate();
-                self.stop(Reason::Focus as i32, false)?;
+                let reason = if error == Error::GeometryChanged {
+                    Reason::GeometryChanged
+                } else {
+                    Reason::Focus
+                };
+                self.stop(reason as i32, false)?;
             }
         }
         Ok(())
@@ -512,6 +656,72 @@ impl<P: Platform> Worker<P> {
         if let Err(error) = self.check_focus() {
             self.fail(error);
         }
+    }
+
+    // Called by the message pump, never by an input hook. Ask the UI for a
+    // fresh validated profile once per transition, not for each key or timer.
+    pub fn observe_foreground(&mut self) -> Option<Duration> {
+        if matches!(self.capture, Some(Capture::Point { .. })) {
+            // Only bind a pending point capture once the game has focus. The
+            // toolbar also supports a direct first click from the config UI.
+            let fg = self.platform.foreground();
+            if self.recording_window.is_none() && fg != self.observed_window {
+                self.observed_window = fg;
+                if fg != 0 && !self.platform.own_window(fg) && self.platform.is_game(fg) {
+                    if self.platform.lock_game(fg).is_ok() {
+                        self.recording_window = Some(fg);
+                    } else {
+                        self.platform.unlock_game();
+                    }
+                }
+            }
+            return Some(self.platform.now() + IDLE_FOCUS_WATCHDOG);
+        }
+        if self.engine.enabled
+            || self.manually_paused
+            || self.capture.is_some()
+            || self.engine.needs_release()
+        {
+            return None;
+        }
+        let fg = self.platform.foreground();
+        if let Some(resize) = self.resizing.as_mut() {
+            if fg == resize.hwnd {
+                let now = self.platform.now();
+                let bounds = self.platform.geometry(fg);
+                if bounds.is_none() || bounds != resize.bounds {
+                    resize.bounds = bounds;
+                    resize.due = now + RESIZE_SETTLE;
+                }
+                if now < resize.due {
+                    return Some(resize.due);
+                }
+            }
+            self.resizing = None;
+        }
+        if fg != self.observed_window {
+            self.observed_window = fg;
+            let ticket = self.shared.ticket();
+            if fg != 0
+                && !self.platform.own_window(fg)
+                && self.platform.is_game(fg)
+                && self.platform.foreground() == fg
+                && self.shared.ticket() == ticket
+            {
+                self.shared.push(Event {
+                    kind: GAME_FOCUSED,
+                    client: self
+                        .platform
+                        .geometry(fg)
+                        .map(|g| g.client)
+                        .unwrap_or_default(),
+                    window: fg,
+                    ticket,
+                    ..Event::default()
+                });
+            }
+        }
+        (!self.foreground_notifications).then(|| self.platform.now() + IDLE_FOCUS_WATCHDOG)
     }
 
     fn maintenance_deadline(&self) -> Option<Duration> {
@@ -538,6 +748,14 @@ impl<P: Platform> Worker<P> {
         // A UI cancellation invalidates the capture before its Stop reaches us.
         if self.capture.is_some() && self.capture_ticket != self.shared.ticket() {
             self.cancel_capture();
+            return;
+        }
+        if self.recording_window.is_some() && self.platform.check_target(None).is_err() {
+            if let Err(error) =
+                self.stop_at(Reason::CaptureCancelled as i32, false, self.capture_ticket)
+            {
+                self.fail(error);
+            }
             return;
         }
         if self
@@ -665,11 +883,18 @@ impl<P: Platform> Worker<P> {
             }
             return true;
         }
+        let client = self
+            .platform
+            .geometry(hit)
+            .map(|g| g.client)
+            .unwrap_or_default();
         if let Err(err) = self.stop_at(Reason::Point as i32, false, self.capture_ticket) {
             self.fail(err);
         } else {
             self.shared.push(Event {
                 kind: RECORDED,
+                window: hit,
+                client,
                 ticket: self.capture_ticket,
                 request,
                 x: point.0,
@@ -811,10 +1036,19 @@ impl<P: Platform> Worker<P> {
     // pause first so the UI keeps the point confirmation as its final status.
     fn capture_cursor(&mut self) -> Result<()> {
         self.shared.invalidate();
+        let window = self.platform.foreground();
+        let client = self
+            .platform
+            .geometry(window)
+            .map(|g| g.client)
+            .unwrap_or_default();
+        let cursor = self.platform.cursor();
         self.stop(Reason::Point as i32, false)?;
-        let (x, y) = self.platform.cursor()?;
+        let (x, y) = cursor?;
         self.shared.push(Event {
             kind: POINT,
+            window,
+            client,
             x,
             y,
             ..Event::default()
@@ -826,5 +1060,73 @@ impl<P: Platform> Worker<P> {
         if self.engine.stop(&mut self.platform).is_err() {
             let _ = self.engine.stop(&mut self.platform);
         }
+    }
+}
+
+#[cfg(test)]
+mod client_tests {
+    use super::*;
+    use crate::engine::Hand;
+
+    fn resolve(kind: Kind, client: [i32; 4]) -> Result<Kind> {
+        let mut a = Action {
+            kind,
+            relative: true,
+            duration: 1,
+            gap: 0,
+        };
+        resolve_action(&mut a, client)?;
+        assert!(!a.relative);
+        Ok(a.kind)
+    }
+
+    #[test]
+    fn every_target_uses_first_and_last_client_pixels() {
+        let client = [-1920, 80, 1920, 1080];
+        for kind in [
+            Kind::Move,
+            Kind::Click,
+            Kind::Hold,
+            Kind::Position,
+            Kind::Visit,
+        ] {
+            for (unit, pixel) in [
+                ((0, 0), (-1920, 80)),
+                ((1_000_000, 1_000_000), (-1, 1159)),
+                ((500_000, 500_000), (-960, 620)),
+            ] {
+                assert_eq!(resolve(kind(unit), client), Ok(kind(pixel)));
+                assert!(inside_client(client, pixel));
+            }
+            assert!(resolve(kind((0, -1)), client).is_err());
+            assert!(resolve(kind((1_000_001, 0)), client).is_err());
+            assert!(resolve(kind((0, 0)), [0, 0, 1, 100]).is_err());
+        }
+        assert!(!inside_client(client, (0, 80)));
+        assert!(!inside_client(client, (-1920, 1160)));
+        assert!(!inside_client(client, (-10, 79)));
+    }
+
+    #[test]
+    fn hand_bounds_scale_and_reject_collapsed_slots() {
+        let hand = Hand {
+            left: 100_000,
+            top: 700_000,
+            right: 400_000,
+            bottom: 900_000,
+            count: 3,
+            keys: [49, 50, 51, 0, 0],
+        };
+        assert_eq!(
+            resolve(Kind::HandKey(hand), [-700, 10, 1001, 501]),
+            Ok(Kind::HandKey(Hand {
+                left: -600,
+                top: 360,
+                right: -300,
+                bottom: 460,
+                ..hand
+            }))
+        );
+        assert!(resolve(Kind::HandKey(hand), [0, 0, 5, 50]).is_err());
     }
 }

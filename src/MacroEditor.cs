@@ -16,11 +16,11 @@ namespace KeyHoldMacro
         private readonly DataGridView before = NewGrid(), after = NewGrid();
         private readonly Label note = new Label();
         private readonly Label modeHelp = new Label();
-        private readonly Action<Action<int, int>> preparePoint;
+        private readonly Action<Action<GamePoint>> preparePoint;
         private readonly Action cancelPoint;
         public Macro Result { get; private set; }
 
-        public MacroEditor(Macro macro, Action<Action<int, int>> capture, Action cancel, BattleSettings settings = null)
+        public MacroEditor(Macro macro, Action<Action<GamePoint>> capture, Action cancel, BattleSettings settings = null)
         {
             timing = BattleSettings.Resolve(settings);
             original = macro.Clone(); preparePoint = capture; cancelPoint = cancel;
@@ -44,7 +44,7 @@ namespace KeyHoldMacro
             TableLayoutPanel options = new FluentTableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 3, Margin = new Padding(0) };
             options.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 44)); options.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25)); options.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 31));
             options.RowStyles.Add(new RowStyle(SizeType.Absolute, 28)); options.RowStyles.Add(new RowStyle(SizeType.Absolute, 44)); options.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            options.Controls.Add(FluentUi.Text(L.F("原坐标动作  ({0}, {1})", macro.X, macro.Y), 10F, false), 0, 0);
+            options.Controls.Add(FluentUi.Text(L.F("原坐标动作  ({0}, {1})", macro.Position.DisplayX, macro.Position.DisplayY), 10F, false), 0, 0);
             durationCaption.Padding = new Padding(0); durationCaption.Margin = new Padding(0); durationCaption.Tag = "muted";
             options.Controls.Add(durationCaption, 1, 0); options.Controls.Add(FluentUi.Text(L.T("到后置动作间隔 ms"), 9.5F, true), 2, 0);
             mode.DropDownStyle = ComboBoxStyle.DropDownList; mode.FlatStyle = FlatStyle.Flat; mode.Width = 260; mode.Margin = new Padding(0, 3, 18, 0);
@@ -116,8 +116,8 @@ namespace KeyHoldMacro
             key.Items.Add("");
             foreach (string k in KeyCatalog.Keys.Keys) key.Items.Add(k);
             grid.Columns.Add(key);
-            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "x", HeaderText = L.T("屏幕 X"), FillWeight = 85 });
-            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "y", HeaderText = L.T("屏幕 Y"), FillWeight = 85 });
+            grid.Columns.Add(FluentUi.CoordinateColumn("x"));
+            grid.Columns.Add(FluentUi.CoordinateColumn("y"));
             grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "duration", HeaderText = L.T("按住时长 ms"), FillWeight = 105 });
             grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "gap", HeaderText = L.T("结束后间隔 ms"), FillWeight = 120 });
             grid.CurrentCellDirtyStateChanged += delegate { if (grid.IsCurrentCellDirty) grid.CommitEdit(DataGridViewDataErrorContexts.Commit); };
@@ -166,7 +166,7 @@ namespace KeyHoldMacro
             bool tap = kind == L.T("按键点按");
             int duration = tap ? timing.KeyHoldMs : timing.ClickHoldMs;
             int gap = tap ? timing.KeyToClickMs : kind == L.T("移动坐标") ? timing.PinMs : timing.CycleMs;
-            int i = grid.Rows.Add(kind, tap ? "1" : "", original.X, original.Y, duration, gap);
+            int i = grid.Rows.Add(kind, tap ? "1" : "", original.Position.DisplayX, original.Position.DisplayY, duration, gap);
             grid.CurrentCell = grid.Rows[i].Cells["kind"]; SetEditable(grid.Rows[i]);
         }
         private void Swap(DataGridView grid, int delta)
@@ -185,10 +185,10 @@ namespace KeyHoldMacro
             if (grid.CurrentCell == null) { note.Text = L.T("请先添加并选中一个坐标动作。"); return; }
             DataGridViewRow row = grid.Rows[grid.CurrentCell.RowIndex];
             if (Convert.ToString(row.Cells["kind"].Value) == L.T("按键点按")) { note.Text = L.T("取点适用于坐标点击或移动动作。"); return; }
-            preparePoint(delegate(int x, int y)
+            preparePoint(delegate(GamePoint point)
             {
                 if (row.DataGridView == grid)
-                { row.Cells["x"].Value = x; row.Cells["y"].Value = y; note.Text = L.F("已取点：({0}, {1})；宏仍暂停。", x, y); }
+                { row.Cells["x"].Value = point.DisplayX; row.Cells["y"].Value = point.DisplayY; note.Text = L.F("已取点：({0}, {1})；宏仍暂停。", point.DisplayX, point.DisplayY); }
             });
             note.Text = L.T("待取点：切换到目标应用，把鼠标放到目标位置，按 F6。");
         }
@@ -197,13 +197,13 @@ namespace KeyHoldMacro
             foreach (MacroAction a in actions)
             {
                 string kind = a.Kind == "KeyTap" ? L.T("按键点按") : a.Kind == "Click" ? L.T("点击坐标") : L.T("移动坐标");
-                int i = grid.Rows.Add(kind, a.Kind == "KeyTap" ? a.Key ?? "1" : "", a.X, a.Y, a.DurationMs, a.DelayAfterMs); SetEditable(grid.Rows[i]);
+                int i = grid.Rows.Add(kind, a.Kind == "KeyTap" ? a.Key ?? "1" : "", a.Position.DisplayX, a.Position.DisplayY, a.DurationMs, a.DelayAfterMs); SetEditable(grid.Rows[i]);
             }
         }
         private static int Integer(DataGridViewRow row, string cell)
         {
             int value;
-            if (!Int32.TryParse(Convert.ToString(row.Cells[cell].Value), out value)) throw new ArgumentException(L.F("第 {0} 个动作的坐标、时长和间隔必须是整数。", row.Index + 1));
+            if (!Int32.TryParse(Convert.ToString(row.Cells[cell].Value), out value)) throw new ArgumentException(L.F("第 {0} 个动作的时长和间隔必须是整数。", row.Index + 1));
             return value;
         }
         private static List<MacroAction> Read(DataGridView grid)
@@ -215,7 +215,7 @@ namespace KeyHoldMacro
                 if (kind != L.T("按键点按") && kind != L.T("点击坐标") && kind != L.T("移动坐标")) throw new ArgumentException(L.T("请选择有效的动作类型。"));
                 MacroAction a = new MacroAction { Kind = kind == L.T("按键点按") ? "KeyTap" : kind == L.T("点击坐标") ? "Click" : "Move",
                     Key = kind == L.T("按键点按") ? Convert.ToString(row.Cells["key"].Value) : "", DelayAfterMs = Integer(row, "gap") };
-                if (a.Kind != "KeyTap") { a.X = Integer(row, "x"); a.Y = Integer(row, "y"); }
+                if (a.Kind != "KeyTap") a.Position = GamePoint.Parse(row.Cells["x"].Value, row.Cells["y"].Value);
                 if (a.Kind != "Move") a.DurationMs = Integer(row, "duration");
                 a.Validate(); actions.Add(a);
             }

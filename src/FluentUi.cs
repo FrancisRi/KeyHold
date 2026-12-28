@@ -605,6 +605,14 @@ namespace KeyHoldMacro
             FluentTextField field = control as FluentTextField;
             if (field != null) field.RefreshAppearance();
         }
+        public static DataGridViewTextBoxColumn CoordinateColumn(string name) => new DataGridViewTextBoxColumn
+        {
+            Name = name, HeaderText = name.ToUpperInvariant(),
+            ToolTipText = L.T("客户区百分比（如 50%）或旧版屏幕像素"),
+            MinimumWidth = 94, FillWeight = 98,
+            DefaultCellStyle = new DataGridViewCellStyle { Padding = new Padding(2, 0, 2, 0) }
+        };
+
         public static void ConfigureGrid(DataGridView grid)
         {
             grid.BorderStyle = BorderStyle.None; grid.CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal;

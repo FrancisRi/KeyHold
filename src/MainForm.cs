@@ -47,7 +47,8 @@ namespace KeyHoldMacro
         private readonly DataGridView grid = new FluentGrid();
         private readonly ComboBox profiles = new FluentComboBox();
         private readonly TextBox name = new TextBox();
-        private readonly CheckBox suppress = new FluentToggle(), pauseFocus = new FluentToggle();
+        private readonly CheckBox suppress = new FluentToggle();
+        private readonly Label gameLock = FluentUi.Text(L.T("BlueArchive.exe · 切入启用，切出暂停"), 9F, false);
         private readonly Label status = new Label(), cursor = new Label(), picked = new Label();
         private readonly Button start = new FluentButton { Tone = FluentButtonTone.Primary };
         private readonly Label runState = new Label();
@@ -67,7 +68,9 @@ namespace KeyHoldMacro
         private Point? lastCursor;
         private Rectangle lastDesktop;
         private MacroEditor editing;
-        private Action<int, int> actionPoint;
+        private Action<GamePoint> actionPoint;
+        private ClientArea lastCapturedClient, lastCursorArea;
+        private IntPtr gameWindow;
         public MainForm() : this(false) { }
         internal MainForm(bool previewOnly) : this(previewOnly, null) { }
         internal MainForm(bool previewOnly, Func<FeedbackCue, bool> feedbackSink)
@@ -240,8 +243,8 @@ namespace KeyHoldMacro
             var skill = new DataGridViewComboBoxColumn { Name = "skill", HeaderText = L.T("选牌键"), MinimumWidth = 98, FillWeight = 90, FlatStyle = FlatStyle.Flat };
             foreach (string k in KeyCatalog.Keys.Keys) skill.Items.Add(k);
             grid.Columns.Add(skill);
-            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "x", HeaderText = "X", ToolTipText = L.T("屏幕 X"), FillWeight = 80 });
-            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "y", HeaderText = "Y", ToolTipText = L.T("屏幕 Y"), FillWeight = 80 });
+            grid.Columns.Add(FluentUi.CoordinateColumn("x"));
+            grid.Columns.Add(FluentUi.CoordinateColumn("y"));
             grid.Columns.Add(new DataGridViewButtonColumn { Name = "candidate", HeaderText = L.T("候选点位"), MinimumWidth = 120, FillWeight = 110 });
             grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "label", HeaderText = L.T("备注"), FillWeight = 118 });
             grid.Columns.Add(new DataGridViewButtonColumn { Name = "custom", HeaderText = L.T("设置"), FillWeight = 105 });
@@ -285,17 +288,18 @@ namespace KeyHoldMacro
             {
                 int i = SelectedRow(); LoadRow(i, null); Changed(this, EventArgs.Empty);
             }, 118));
+            p.Controls.Add(CreateButton(L.T("转换旧坐标"), delegate { ConvertLegacyPoints(); }, 142));
             picked.AutoSize = true; picked.Padding = new Padding(4, 11, 0, 0); picked.Font = FluentUi.Font(9F, FontStyle.Regular); picked.Tag = "muted"; p.Controls.Add(picked);
             settings.Controls.Add(p, 0, 2);
 
             FluentCard behaviorCard = new FluentCard { Dock = DockStyle.Fill, Padding = new Padding(16, 5, 16, 5), Margin = new Padding(0, 0, 0, 5) };
             FlowLayoutPanel toggles = Flow(); suppress.Text = L.T("拦截宏按键（不传给目标应用）"); suppress.Width = 340;
-            pauseFocus.Text = L.T("切换前台窗口时自动暂停"); pauseFocus.Width = L.Language == "en" ? 340 : 310;
-            suppress.Margin = pauseFocus.Margin = new Padding(0, 0, 24, 0);
-            suppress.CheckedChanged += Changed; pauseFocus.CheckedChanged += Changed;
+            gameLock.Margin = new Padding(0, 7, 24, 0);
+            suppress.Margin = new Padding(0, 0, 24, 0);
+            suppress.CheckedChanged += Changed;
             sound.Text = L.T("状态提示音"); sound.Width = 180; sound.MinimumSize = new Size(180, 32); sound.Margin = new Padding(0);
             sound.Checked = soundEnabled; sound.CheckedChanged += delegate { ChangeSound(); };
-            toggles.Controls.Add(suppress); toggles.Controls.Add(pauseFocus); toggles.Controls.Add(sound); behaviorCard.Controls.Add(toggles);
+            toggles.Controls.Add(suppress); toggles.Controls.Add(gameLock); toggles.Controls.Add(sound); behaviorCard.Controls.Add(toggles);
             settings.Controls.Add(behaviorCard, 0, 3);
 
             p = Flow();
@@ -310,21 +314,21 @@ namespace KeyHoldMacro
                     GetStartProfile(); countdownVersion = worker.NewStartRequest();
                     countdownClock.Restart();
                     countdownTimer.Start(); TickCountdown(this, EventArgs.Empty);
-                    status.Text = L.T("请切换到目标应用，3 秒后启用……");
+                    status.Text = L.T("请在 3 秒内切到 BlueArchive.exe 游戏窗口。");
                 }
                 catch (Exception ex) { Error(ex.Message); }
             };
             p.Controls.Add(start);
             FluentButton stop = (FluentButton)CreateButton(L.T("立即停止 · F12"), delegate { EmergencyStop(); }, 170); stop.Tone = FluentButtonTone.Danger; p.Controls.Add(stop);
             p.Controls.Add(CreateButton(L.T("最小化到托盘"), delegate { WindowState = FormWindowState.Minimized; }, 152));
-            label = FluentUi.Text(L.T("切换到目标应用后，也可按 F8 启用。"), 9F, true); label.Padding = new Padding(8, 13, 0, 0); p.Controls.Add(label); root.Controls.Add(p, 0, 2);
+            label = FluentUi.Text(L.T("手动暂停后，在游戏中按 F8 恢复。"), 9F, true); label.Padding = new Padding(8, 13, 0, 0); p.Controls.Add(label); root.Controls.Add(p, 0, 2);
             var statusCard = new FluentCard { Dock = DockStyle.Fill, Padding = new Padding(12, 2, 12, 2), CornerRadius = 6, Margin = new Padding(0) };
             var footer = new FluentTableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 345));
             status.Dock = DockStyle.Fill; status.TextAlign = ContentAlignment.MiddleLeft; status.AutoEllipsis = true;
             status.Font = FluentUi.Font(9F, FontStyle.Regular);
-            status.Text = L.T("已暂停。先配置按键和坐标，再切到目标应用按 F8。");
+            status.Text = L.T("已暂停。切到 BlueArchive.exe 游戏窗口后自动启用。");
             cursor.Dock = DockStyle.Fill; cursor.TextAlign = ContentAlignment.MiddleRight;
             cursor.Font = FluentUi.Font(9F, FontStyle.Regular); cursor.Tag = "muted";
             footer.Controls.Add(status, 0, 0); footer.Controls.Add(cursor, 1, 0);
@@ -415,7 +419,23 @@ namespace KeyHoldMacro
             // or a profile change. Row captures also check the original target.
             if (worker != null && (e.Kind is "key" or "preset" or "recorded" or "stopped") &&
                 e.StartVersion != worker.StartVersion) return;
-            if (e.Kind == "start")
+            if (e.Client.Valid && (e.Kind is "point" or "recorded" or "gameFocused" or "running")) gameWindow = e.Window;
+            if (e.Kind == "point" && e.Client.Valid) lastCapturedClient = e.Client;
+            if (e.Kind == "gameFocused")
+            {
+                if (closing || e.StartVersion != worker.StartVersion || countdownTimer.Enabled ||
+                    editing != null || settingsOpen || captureRow >= 0 || recording != null ||
+                    bindingPoint != null || actionPoint != null || !Native.IsWindowEnabled(Handle) ||
+                    e.Window != Native.GetForegroundWindow()) return;
+                try { worker.Start(GetStartProfile(), e.Window, e.StartVersion, true); }
+                catch (Exception ex)
+                {
+                    // Never open a modal dialog on a foreground notification.
+                    status.Text = ex.Message; status.ForeColor = Palette.Danger;
+                    feedback.Add(FeedbackCue.Error, e.StartVersion);
+                }
+            }
+            else if (e.Kind == "start")
             {
                 if (e.StartVersion != worker.StartVersion) return;
                 captureRow = -1; bindingPoint = null; recording = null;
@@ -425,7 +445,11 @@ namespace KeyHoldMacro
                 try { worker.Start(GetStartProfile(), e.Window, e.StartVersion); }
                 catch (Exception ex) { warning = ex.Message; Error(warning, false); }
             }
-            else if (e.Kind == "running" && e.StartVersion == worker.StartVersion) { SetRunning(true); status.Text = e.Text; }
+            else if (e.Kind == "running" && e.StartVersion == worker.StartVersion)
+            {
+                SetRunning(true); status.Text = e.Text;
+                if (countdownVersion != 0 && e.StartVersion == countdownVersion) WindowState = FormWindowState.Minimized;
+            }
             else if (e.Kind == "stopped")
             {
                 CancelCountdown(); SetRunning(false); status.Text = e.Text;
@@ -448,12 +472,13 @@ namespace KeyHoldMacro
             else if (e.Kind == "preset") presetEditor?.Receive(e.Key, e.X);
             else if (e.Kind == "error")
             {
+                if (e.Reason == WorkerReason.OutsideGame) lastCapturedClient = default;
                 captureRow = -1; recording = null; bindingPoint = null;
                 presetEditor?.EndCapture();
                 feedback.Clear(); actionPoint = null; CancelCountdown(); SetRunning(false);
-                if (e.Reason == WorkerReason.PhysicalKey)
+                if (e.Reason is WorkerReason.PhysicalKey or WorkerReason.Foreground or WorkerReason.OutsideGame or WorkerReason.GeometryChanged)
                 {
-                    // Older DLLs can still report reason 22. Never open a dialog for it.
+                    // A rejected target must never pull focus back from the foreground app.
                     warning = null;
                     status.Text = e.Text;
                     status.ForeColor = Palette.Danger;
@@ -465,13 +490,13 @@ namespace KeyHoldMacro
             {
                 if (actionPoint != null)
                 {
-                    Action<int, int> receive = actionPoint; actionPoint = null;
-                    receive(e.X, e.Y); SetRunning(false); return;
+                    Action<GamePoint> receive = actionPoint; actionPoint = null;
+                    receive(e.Position); SetRunning(false); return;
                 }
                 if (settingsOpen || editing != null || !Enabled) return;
                 recording = null;
                 SetRunning(false);
-                AddCandidate(new Point(e.X, e.Y));
+                AddCandidate(e.Position);
             }
             else if (e.Kind == "key")
             {
@@ -505,15 +530,21 @@ namespace KeyHoldMacro
             {
                 IntPtr target = Native.GetForegroundWindow();
                 worker.Start(GetStartProfile(), target, countdownVersion);
-                WindowState = FormWindowState.Minimized;
             }
             catch (Exception ex) { Error(ex.Message); }
         }
         private void UpdateCursor(int x, int y, Rectangle desktop)
         {
             Point point = new Point(x, y);
-            if (lastCursor == point && lastDesktop == desktop) return;
-            lastCursor = point; lastDesktop = desktop;
+            var area = Native.GameArea(gameWindow);
+            if (lastCursor == point && lastDesktop == desktop && lastCursorArea.Equals(area)) return;
+            lastCursor = point; lastDesktop = desktop; lastCursorArea = area;
+            if (area.Contains(x, y))
+            {
+                var p = area.Normalize(x, y);
+                cursor.Text = $"X = {ClientPoint.Format(p.X)}    Y = {ClientPoint.Format(p.Y)}     ·     {area.Width} × {area.Height}";
+                return;
+            }
             cursor.Text = $"X = {x}    Y = {y}     ·     {desktop.Width} × {desktop.Height}";
         }
         private void CancelPendingStart()
@@ -570,14 +601,12 @@ namespace KeyHoldMacro
                 DataGridViewRow row = grid.Rows[rowIndex];
                 if (Mode(row) == Technique.HandTarget) { CalibrateHand(); return; }
                 if (Mode(row) != Technique.Custom) { EditTiming(); return; }
-                string key = Convert.ToString(row.Cells["key"].Value); int vk, x, y;
+                string key = Convert.ToString(row.Cells["key"].Value); int vk;
                 if (!KeyCatalog.TryGet(key, out vk)) throw new ArgumentException(L.T("请先为该行选择宏按键。"));
-                if (!Int32.TryParse(Convert.ToString(row.Cells["x"].Value), out x) || !Int32.TryParse(Convert.ToString(row.Cells["y"].Value), out y))
-                    throw new ArgumentException(L.T("请先填写有效的原坐标。"));
                 Macro current = MacroFor(row);
                 current.Technique = Technique.Custom; current.SkillKey = null;
-                current.Key = key; current.X = x; current.Y = y;
-                using (MacroEditor dialog = new MacroEditor(current, delegate(Action<int, int> receive)
+                current.Key = key; current.Position = GamePoint.Parse(row.Cells["x"].Value, row.Cells["y"].Value);
+                using (MacroEditor dialog = new MacroEditor(current, delegate(Action<GamePoint> receive)
                 {
                     worker.Stop(WorkerReason.ActionPoint); actionPoint = receive;
                 }, delegate { actionPoint = null; }, BattleSettings.Resolve(battle)))
@@ -601,7 +630,7 @@ namespace KeyHoldMacro
         private Profile GetProfile()
         {
             grid.EndEdit(); Validate();
-            Profile p = new Profile { Name = name.Text.Trim(), Battle = battle?.Copy(), DisablePresets = !usePresets.Checked, SuppressKeys = suppress.Checked, PauseOnFocusLoss = pauseFocus.Checked };
+            Profile p = new Profile { Name = name.Text.Trim(), Battle = battle?.Copy(), DisablePresets = !usePresets.Checked, SuppressKeys = suppress.Checked };
             for (int i = 0; i < 15; i++)
             {
                 DataGridViewRow r = grid.Rows[i]; string key = Convert.ToString(r.Cells["key"].Value);
@@ -612,15 +641,12 @@ namespace KeyHoldMacro
                     continue;
                 }
                 Macro m = MacroFor(r);
-                bool validX = Int32.TryParse(Convert.ToString(r.Cells["x"].Value), out int x) && x is >= -100000 and <= 100000;
-                bool validY = Int32.TryParse(Convert.ToString(r.Cells["y"].Value), out int y) && y is >= -100000 and <= 100000;
-                if (!r.Cells["x"].ReadOnly && (!validX || !validY))
-                    throw new ArgumentException(L.F("第 {0} 行坐标必须是整数。", i + 1));
-                if (!validX) x = m.X;
-                if (!validY) y = m.Y;
+                try { m.Position = GamePoint.Parse(r.Cells["x"].Value, r.Cells["y"].Value); }
+                catch (ArgumentException) when (r.Cells["x"].ReadOnly) { }
+                catch (ArgumentException ex) { throw new ArgumentException(L.F("第 {0} 行：{1}", i + 1, ex.Message)); }
                 m.Technique = Mode(r);
                 m.SkillKey = BattleSettings.UsesSkill(m.Technique) ? (string)r.Cells["skill"].Value : null;
-                m.Enabled = enabled; m.Key = key; m.X = x; m.Y = y; m.Label = Convert.ToString(r.Cells["label"].Value);
+                m.Enabled = enabled; m.Key = key; m.Label = Convert.ToString(r.Cells["label"].Value);
                 p.Macros.Add(m);
             }
             p.Validate(); return p;
@@ -634,7 +660,7 @@ namespace KeyHoldMacro
             loading = true;
             try
             {
-                name.Text = p.Name; suppress.Checked = p.SuppressKeys; pauseFocus.Checked = p.PauseOnFocusLoss;
+                name.Text = p.Name; suppress.Checked = p.SuppressKeys;
                 battle = p.Battle?.Copy() ?? presets.DefaultTiming();
                 timingConfirmed = false; recording = null; bindingPoint = null; picked.Text = "";
                 usePresets.Checked = !p.DisablePresets;

@@ -103,12 +103,12 @@ internal class SettingsForm : FluentWindow
 
 internal sealed class BattleDialog : SettingsForm
 {
-    private readonly Action<Action<int, int>> requestPoint;
+    private readonly Action<Action<GamePoint>> requestPoint;
     private readonly BattleSettings draft;
     private Action<BattleSettings> read;
     internal BattleSettings Result { get; private set; }
 
-    internal BattleDialog(bool hand, BattleSettings settings, Action<Action<int, int>> capture)
+    internal BattleDialog(bool hand, BattleSettings settings, Action<Action<GamePoint>> capture)
         : base(hand ? "手牌校准" : "启动前确认 · 时序", hand ? 630 : 800)
     {
         requestPoint = capture;
@@ -269,39 +269,44 @@ internal sealed class BattleDialog : SettingsForm
             if (resetting) return;
             int count = Count();
             for (int i = 3; i < 5; i++) keys[i].Enabled = count == 5;
-            if (!int.TryParse(left.Text, out int x) || !int.TryParse(top.Text, out int y) ||
-                !int.TryParse(right.Text, out int x2) || !int.TryParse(bottom.Text, out int y2) ||
-                x2 - x < count || y2 <= y)
+            try
             {
-                preview.Text = L.T("请按左上、右下的顺序校准整个手牌区。");
-                return;
+                var a = GamePoint.Parse(left.Text, top.Text);
+                var b = GamePoint.Parse(right.Text, bottom.Text);
+                string Center(int i)
+                {
+                    if (a.Client == null && b.Client == null && (long)b.X - a.X >= count && b.Y > a.Y)
+                        return $"({a.X + ((long)b.X - a.X) * (2 * i + 1) / (2 * count)}, {((long)a.Y + b.Y) / 2})";
+                    if (a.Client == null || b.Client == null || b.Client.X <= a.Client.X || b.Client.Y <= a.Client.Y)
+                        throw new ArgumentException();
+                    double u = a.Client.X + (b.Client.X - a.Client.X) * (2 * i + 1) / (2 * count);
+                    double v = (a.Client.Y + b.Client.Y) / 2;
+                    return $"({u * 100:0.##}%, {v * 100:0.##}%)";
+                }
+                preview.Text = L.T("从左到右的中心点") + "\n" + string.Join("    ", Enumerable.Range(0, count).Select(i =>
+                    $"{keys[reverse.Checked ? count - 1 - i : i].SelectedItem}  {Center(i)}"));
             }
-            preview.Text = L.T("从左到右的中心点") + "\n" + string.Join("    ", Enumerable.Range(0, count).Select(i =>
-                $"{keys[reverse.Checked ? count - 1 - i : i].SelectedItem}  ({x + (x2 - x) * (2 * i + 1) / (2 * count)}, {(y + y2) / 2})"));
+            catch (ArgumentException) { preview.Text = L.T("请按左上、右下的顺序校准整个手牌区。"); }
         }
         void Capture(bool first)
         {
             hint.Text = L.T(first ? "切到游戏，在手牌区左上角按 F6。" : "在手牌区右下角按 F6。");
-            requestPoint((x, y) =>
+            requestPoint(point =>
             {
-                (first ? left : right).Text = x.ToString();
-                (first ? top : bottom).Text = y.ToString();
+                (first ? left : right).Text = point.DisplayX.ToString();
+                (first ? top : bottom).Text = point.DisplayY.ToString();
                 if (first) Capture(false);
                 else hint.Text = L.T("已取两角，请核对中心点。");
             });
         }
-        var screens = Screen.AllScreens.Select(s => s.Bounds).ToArray();
-        var screen = new FluentComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
-        screen.Items.AddRange(screens.Select(r => $"{r.Width} × {r.Height}  ({r.X}, {r.Y})").ToArray());
         void Preset(bool onLeft)
         {
             requestPoint(null);
-            var r = screens[screen.SelectedIndex];
             double outer = Count() == 3 ? 0.664 : 0.500;
-            left.Text = (r.X + (int)(r.Width * (onLeft ? 0.09 : outer))).ToString();
-            right.Text = (r.X + (int)(r.Width * (onLeft ? 1 - outer : 0.91))).ToString();
-            top.Text = (r.Y + (int)(r.Height * 0.781)).ToString();
-            bottom.Text = (r.Y + (int)(r.Height * 0.924)).ToString();
+            left.Text = ClientPoint.Format(onLeft ? 0.09 : outer);
+            right.Text = ClientPoint.Format(onLeft ? 1 - outer : 0.91);
+            top.Text = ClientPoint.Format(0.781);
+            bottom.Text = ClientPoint.Format(0.924);
             hint.Text = L.T("预估位置仅供参考，请用 F6 校准。");
         }
         slots.SelectedIndexChanged += (_, _) => Preview();
@@ -311,8 +316,7 @@ internal sealed class BattleDialog : SettingsForm
         AddRow(48, Info(L.T("按住手牌定点键，把光标放在手牌上，向该行的固定坐标出牌。移出手牌区暂停，移到另一格切牌。")));
         AddRow(44, slots, reverse);
         AddRow(62, keys.Select(WithLabel).ToArray());
-        AddRow(44, Info(L.T("全屏预估 · 先选显示器和手牌侧，或直接使用 F6 取两角。")));
-        AddRow(44, screen);
+        AddRow(44, Info(L.T("按游戏客户区比例预估，或在游戏内按 F6 取两角。")));
         AddRow(44, Command("左侧预估", () => Preset(true)), Command("右侧预估", () => Preset(false)));
         AddRow(44, Command("连续取两角 · F6", () => Capture(true)), Command("重取右下角 · F6", () => Capture(false)));
         AddRow(36, hint);
@@ -323,12 +327,13 @@ internal sealed class BattleDialog : SettingsForm
             resetting = true;
             try
             {
-                screen.SelectedIndex = 0;
                 slots.SelectedIndex = b.Slots == 3 ? 0 : 1;
                 reverse.Checked = b.Reverse;
                 for (int i = 0; i < keys.Length; i++) keys[i].SelectedItem = b.SlotKeys[i];
-                SetValue(left, b.Left); SetValue(top, b.Top);
-                SetValue(right, b.Right); SetValue(bottom, b.Bottom);
+                var a = new GamePoint(b.Left, b.Top, b.ClientTopLeft);
+                var z = new GamePoint(b.Right, b.Bottom, b.ClientBottomRight);
+                left.Text = a.DisplayX.ToString(); top.Text = a.DisplayY.ToString();
+                right.Text = z.DisplayX.ToString(); bottom.Text = z.DisplayY.ToString();
             }
             finally { resetting = false; }
             Preview();
@@ -336,7 +341,10 @@ internal sealed class BattleDialog : SettingsForm
         Load(draft);
         read = b =>
         {
-            b.Left = ReadField(left); b.Top = ReadField(top); b.Right = ReadField(right); b.Bottom = ReadField(bottom);
+            var a = GamePoint.Parse(left.Text, top.Text);
+            var z = GamePoint.Parse(right.Text, bottom.Text);
+            b.Left = a.X; b.Top = a.Y; b.ClientTopLeft = a.Client;
+            b.Right = z.X; b.Bottom = z.Y; b.ClientBottomRight = z.Client;
             b.Slots = Count(); b.Reverse = reverse.Checked;
             b.SlotKeys = keys.Select(k => (string)k.SelectedItem).ToArray();
             b.Validate();

@@ -173,7 +173,7 @@ internal static class StartupPaintTests
                     string suffix = (restore ? "restore-" : "startup-") + (dark ? "dark" : "light") + "-" + run + ".png";
                     RunCase(new MainForm(true), dark, restore, folder == null ? null : Path.Combine(folder, "main-" + suffix));
                     Macro macro = new Macro { Key = "X" }; macro.BeforeActions.Add(new MacroAction { Key = "1" });
-                    RunCase(new MacroEditor(macro, delegate(Action<int, int> point) { }, delegate { }), dark, restore,
+                    RunCase(new MacroEditor(macro, delegate(Action<GamePoint> point) { }, delegate { }), dark, restore,
                         folder == null ? null : Path.Combine(folder, "editor-" + suffix));
                 }
             Console.WriteLine("PASS: 24 preview openings/restores, " + framesChecked + " desktop frames; no hooks or input injection.");

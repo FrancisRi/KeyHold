@@ -34,12 +34,16 @@ pub(crate) enum Error {
     DisplayChanged,
     OutsideDisplay(Point),
     Foreground,
+    OutsideGame,
+    GeometryChanged,
     Cursor(u32),
 }
 
 pub(crate) trait Output {
     fn now(&self) -> Duration;
     fn input_pending(&self) -> bool;
+    // Check before latching an output. Cleanup must still work after focus loss.
+    fn check_target(&self, point: Option<Point>) -> Result<()>;
     fn is_down(&self, key: Key) -> bool;
     fn cursor(&self) -> Result<Point>;
     fn press_here(&mut self) -> Result<()>;
@@ -102,6 +106,7 @@ pub(crate) enum Kind {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Action {
+    pub relative: bool,
     pub kind: Kind,
     pub duration: u64,
     pub gap: u64,
@@ -262,6 +267,7 @@ impl Engine {
     fn restore(&mut self, out: &mut impl Output) -> Result<()> {
         if let Some((origin, target)) = self.displaced.take() {
             if out.cursor()? == target {
+                out.check_target(Some(origin))?;
                 out.move_to(origin)?;
             }
         }
@@ -279,6 +285,7 @@ impl Engine {
         if !self.needs_key_down(out, vk) {
             return Ok(());
         }
+        out.check_target(None)?;
         self.held_key = Some(vk);
         out.pulse_key(vk)?;
         self.held_key = None;
@@ -359,6 +366,7 @@ impl Engine {
                     false
                 }
                 Kind::Position(point) => {
+                    out.check_target(Some(point))?;
                     self.displaced = Some((out.cursor()?, point));
                     out.move_to(point)?;
                     false
@@ -367,8 +375,12 @@ impl Engine {
                     if self.mouse != MouseHold::None {
                         self.release_mouse(out)?;
                     }
+                    let cursor = out.cursor()?;
                     if let Kind::Visit(point) = action.kind {
-                        self.displaced = Some((out.cursor()?, point));
+                        out.check_target(Some(point))?;
+                        self.displaced = Some((cursor, point));
+                    } else {
+                        out.check_target(Some(cursor))?;
                     }
                     self.mouse = MouseHold::Click;
                     match action.kind {
@@ -400,6 +412,7 @@ impl Engine {
                 }
                 Kind::Tap(vk) => {
                     if self.needs_key_down(out, vk) {
+                        out.check_target(None)?;
                         // Track the output before calling the OS: it can partially succeed.
                         self.held_key = Some(vk);
                         out.press_key(vk)?;
@@ -413,11 +426,13 @@ impl Engine {
                     if self.mouse != MouseHold::None {
                         self.release_mouse(out)?;
                     }
+                    out.check_target(Some(point))?;
                     self.mouse = MouseHold::Click;
                     out.press_at(point)?;
                     true
                 }
                 Kind::Hold(point) => {
+                    out.check_target(Some(point))?;
                     if self.mouse == MouseHold::None {
                         self.mouse = MouseHold::Persistent;
                         out.press_at(point)?;
@@ -427,6 +442,7 @@ impl Engine {
                     false
                 }
                 Kind::Move(point) => {
+                    out.check_target(Some(point))?;
                     out.move_to(point)?;
                     false
                 }

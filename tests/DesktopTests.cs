@@ -151,9 +151,15 @@ internal static partial class UiTests
         using (var menu = MenuFor(2)) menu.Items[0].PerformClick();
         Check((int)target.Cells["x"].Value == -221 && (string)target.Cells["key"].Value == "X" &&
             points.Items.Count == 0, "inline menu updates an existing row without rebinding");
+        var client = new ClientArea { Left = -500, Top = 100, Width = 801, Height = 401 };
+        var sample = KeyboardWorker.Decode(new WorkerNativeEvent { Kind = 5, X = -300, Y = 300, Client = client });
+        Call(main, "HandleWorkerEvent", sample, new FeedbackBatch(), null);
+        using (var menu = MenuFor(2)) menu.Items[0].PerformClick();
+        Check((string)target.Cells["x"].Value == "25%" && (string)target.Cells["y"].Value == "50%" &&
+            Field<ClientArea>(main, "lastCapturedClient").Left == -500, "candidate imports captured percentages");
         Point? action = null;
         typeof(MainForm).GetField("actionPoint", BindingFlags.Instance | BindingFlags.NonPublic)
-            .SetValue(main, new Action<int, int>((x,y) => action = new Point(x,y)));
+            .SetValue(main, new Action<GamePoint>(p => action = new Point(p.X,p.Y)));
         Send(3, WorkerReason.Point);
         Send(5, x: 33, y: 44);
         Check(action == new Point(33,44) && points.Items.Count == 0, "explicit action capture bypasses candidates");
@@ -329,7 +335,7 @@ internal static partial class UiTests
         Open("手牌校准", dialog =>
         {
             Children(dialog).OfType<Button>().Single(b => b.Text == L.T("右侧预估")).PerformClick();
-            Check(int.Parse(Input(dialog, "右 X").Text) > int.Parse(Input(dialog, "左 X").Text), "monitor estimate");
+            Check(Input(dialog, "右 X").Text == "91%" && Input(dialog, "左 X").Text.EndsWith("%"), "client estimate");
             Snapshot(dialog, "calibration");
             CheckSettingsFields(dialog, 4);
         });
@@ -339,14 +345,15 @@ internal static partial class UiTests
             Children(dialog).OfType<Button>().Single(b => b.Text == L.T("连续取两角 · F6")).PerformClick();
             foreach (var point in new[] { new Point(-590, 610), new Point(-200, 720) })
             {
-                var receive = Field<Action<int,int>>(main, "actionPoint");
+                var receive = Field<Action<GamePoint>>(main, "actionPoint");
                 typeof(MainForm).GetField("actionPoint", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(main, null);
-                receive(point.X, point.Y);
+                var area = new ClientArea { Left = -600, Top = 500, Width = 501, Height = 251 };
+                receive(new GamePoint(point.X, point.Y, area.Normalize(point.X, point.Y)));
             }
             Confirm(dialog);
         });
-        Check(Read().Battle.Left == -590 && Read().Battle.Right == -200 && Read().Battle.RefreshHz == 120 &&
-            Field<Action<int,int>>(main, "actionPoint") == null, "two-point capture preserves timing and clears callback");
+        Check(Read().Battle.ClientTopLeft.X == .02 && Read().Battle.ClientBottomRight.X == .8 && Read().Battle.RefreshHz == 120 &&
+            Field<Action<GamePoint>>(main, "actionPoint") == null, "two-point capture preserves timing and clears callback");
         var defaults = new Profile();
         defaults.Macros.Add(new Macro { Key = "Q" });
         Call(main, "LoadProfile", defaults, null);

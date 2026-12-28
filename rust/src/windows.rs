@@ -1,5 +1,5 @@
 use crate::engine::{Error, Key, Output, Point, Result};
-use crate::worker::{Command, HookState, Platform, Shared, Worker};
+use crate::worker::{Command, Geometry, HookState, Platform, Shared, Worker};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ffi::c_void;
@@ -103,6 +103,11 @@ extern "system" {
         flags: u32,
     ) -> u32;
     fn GetForegroundWindow() -> Handle;
+    fn GetClientRect(hwnd: Handle, rect: *mut [i32; 4]) -> i32;
+    fn ClientToScreen(hwnd: Handle, point: *mut WinPoint) -> i32;
+    fn GetWindowRect(hwnd: Handle, rect: *mut [i32; 4]) -> i32;
+    fn MonitorFromWindow(hwnd: Handle, flags: u32) -> Handle;
+    fn GetMonitorInfoW(monitor: Handle, info: *mut MonitorInfo) -> i32;
     fn WindowFromPoint(point: WinPoint) -> Handle;
     fn GetAncestor(hwnd: Handle, flags: u32) -> Handle;
     fn GetWindowThreadProcessId(hwnd: Handle, pid: *mut u32) -> u32;
@@ -117,6 +122,14 @@ extern "system" {
 extern "system" {
     fn GetModuleHandleExW(flags: u32, address: *const u16, module: *mut Handle) -> i32;
     fn GetCurrentProcessId() -> u32;
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
+    fn QueryFullProcessImageNameW(
+        process: Handle,
+        flags: u32,
+        path: *mut u16,
+        length: *mut u32,
+    ) -> i32;
+    fn GetExitCodeProcess(process: Handle, code: *mut u32) -> i32;
     fn GetLastError() -> u32;
     fn CreateEventW(
         attributes: *const c_void,
@@ -228,12 +241,141 @@ fn send_key(key: Key, up: bool) -> Result<()> {
     send(&[key_input(key, up)], Error::Keyboard)
 }
 
-#[derive(Clone, Copy)]
-struct Windows(Instant);
+struct Process(Handle);
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        unsafe {
+            CloseHandle(self.0);
+        }
+    }
+}
+
+fn window_pid(window: Handle) -> u32 {
+    let mut pid = 0;
+    unsafe {
+        GetWindowThreadProcessId(window, &mut pid);
+    }
+    pid
+}
+
+fn game_image(path: &[u16]) -> bool {
+    let name = path
+        .rsplit(|&c| c == 92 || c == 47)
+        .next()
+        .unwrap_or_default();
+    String::from_utf16_lossy(name).eq_ignore_ascii_case("BlueArchive.exe")
+}
+
+impl Process {
+    fn open(pid: u32) -> Result<Self> {
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle == 0 {
+            return Err(Error::Foreground);
+        }
+        Ok(Self(handle))
+    }
+
+    fn is_game(&self) -> bool {
+        let mut path = vec![0u16; 32768];
+        let mut len = path.len() as u32;
+        let ok = unsafe { QueryFullProcessImageNameW(self.0, 0, path.as_mut_ptr(), &mut len) };
+        ok != 0 && game_image(&path[..len as usize])
+    }
+
+    fn alive(&self) -> bool {
+        const STILL_ACTIVE: u32 = 259;
+        let mut code = 0;
+        unsafe { GetExitCodeProcess(self.0, &mut code) != 0 && code == STILL_ACTIVE }
+    }
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct MonitorInfo {
+    size: u32,
+    monitor: [i32; 4],
+    work: [i32; 4],
+    flags: u32,
+}
+
+pub(crate) fn game_window(hwnd: Handle) -> bool {
+    hwnd != 0 && Process::open(window_pid(hwnd)).is_ok_and(|process| process.is_game())
+}
+
+fn client_area(hwnd: Handle) -> Option<[i32; 4]> {
+    let mut rect = [0; 4];
+    let mut origin = WinPoint::default();
+    if unsafe { GetClientRect(hwnd, &mut rect) == 0 || ClientToScreen(hwnd, &mut origin) == 0 }
+        || rect[2] < 2
+        || rect[3] < 2
+    {
+        return None;
+    }
+    Some([origin.x, origin.y, rect[2], rect[3]])
+}
+
+fn geometry(hwnd: Handle) -> Option<Geometry> {
+    const MONITOR_DEFAULTTONEAREST: u32 = 2;
+    let mut window = [0; 4];
+    let mut info = MonitorInfo {
+        size: size_of::<MonitorInfo>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        if GetWindowRect(hwnd, &mut window) == 0 || window[2] <= window[0] || window[3] <= window[1]
+        {
+            return None;
+        }
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if monitor == 0 || GetMonitorInfoW(monitor, &mut info) == 0 {
+            return None;
+        }
+    }
+    Some(Geometry {
+        client: client_area(hwnd)?,
+        window,
+        monitor: info.monitor,
+    })
+}
+
+struct GameWindow {
+    bounds: Geometry,
+    hwnd: Handle,
+    pid: u32,
+    process: Process,
+}
+
+struct Windows {
+    clock: Instant,
+    game: Option<GameWindow>,
+}
 
 impl Output for Windows {
     fn now(&self) -> Duration {
-        self.0.elapsed()
+        self.clock.elapsed()
+    }
+    fn check_target(&self, point: Option<Point>) -> Result<()> {
+        let game = self.game.as_ref().ok_or(Error::Foreground)?;
+        if LOST_FOCUS.with(Cell::get)
+            || self.foreground() != game.hwnd
+            || window_pid(game.hwnd) != game.pid
+            || !game.process.alive()
+        {
+            return Err(Error::Foreground);
+        }
+        // WinEvents may trail input, or registration may have failed. Check
+        // again before committing any action, including a zero-gap click.
+        if GEOMETRY_CHANGED.with(Cell::get) || geometry(game.hwnd) != Some(game.bounds) {
+            return Err(Error::GeometryChanged);
+        }
+        if point.is_some_and(|p| {
+            !crate::worker::inside_client(game.bounds.client, p) || self.window_at(p) != game.hwnd
+        }) {
+            return Err(Error::OutsideGame);
+        }
+        Ok(())
     }
     fn input_pending(&self) -> bool {
         input_pending()
@@ -282,12 +424,41 @@ impl Platform for Windows {
     fn foreground(&self) -> isize {
         unsafe { GetForegroundWindow() }
     }
-    fn own_window(&self, window: isize) -> bool {
-        let mut pid = 0;
-        unsafe {
-            GetWindowThreadProcessId(window, &mut pid);
-            pid == GetCurrentProcessId()
+    fn geometry(&self, hwnd: Handle) -> Option<Geometry> {
+        geometry(hwnd)
+    }
+    fn locked_client(&self) -> Option<[i32; 4]> {
+        self.game.as_ref().map(|g| g.bounds.client)
+    }
+    fn is_game(&self, hwnd: Handle) -> bool {
+        game_window(hwnd)
+    }
+    fn lock_game(&mut self, hwnd: Handle) -> Result<()> {
+        let pid = window_pid(hwnd);
+        let process = Process::open(pid)?;
+        if !process.is_game() {
+            return Err(Error::Foreground);
         }
+        let bounds = geometry(hwnd).ok_or(Error::GeometryChanged)?;
+        self.game = Some(GameWindow {
+            hwnd,
+            pid,
+            process,
+            bounds,
+        });
+        TARGET_BOUNDS.with(|slot| slot.set(Some(bounds)));
+        GEOMETRY_CHANGED.with(|changed| changed.set(false));
+        TARGET_WINDOW.with(|target| target.set(hwnd));
+        LOST_FOCUS.with(|lost| lost.set(false));
+        self.check_target(None)
+    }
+    fn unlock_game(&mut self) {
+        self.game = None;
+        TARGET_WINDOW.with(|target| target.set(0));
+        TARGET_BOUNDS.with(|slot| slot.set(None));
+    }
+    fn own_window(&self, window: isize) -> bool {
+        window_pid(window) == unsafe { GetCurrentProcessId() }
     }
     fn window_at(&self, (x, y): Point) -> isize {
         const GA_ROOT: u32 = 2;
@@ -314,21 +485,42 @@ thread_local! {
     // Separate from STATE: Win32 can re-enter a hook while the worker is sending input.
     static ROUTING: RefCell<Option<HookState>> = const { RefCell::new(None) };
     static PENDING: RefCell<VecDeque<PendingInput>> = const { RefCell::new(VecDeque::new()) };
+    static TARGET_WINDOW: Cell<Handle> = const { Cell::new(0) };
+    static TARGET_BOUNDS: Cell<Option<Geometry>> = const { Cell::new(None) };
+    static GEOMETRY_CHANGED: Cell<bool> = const { Cell::new(false) };
+    static LOST_FOCUS: Cell<bool> = const { Cell::new(false) };
     static FOREGROUND_CHANGED: Cell<bool> = const { Cell::new(false) };
     static FOREGROUND_WAKE: Cell<Handle> = const { Cell::new(0) };
 }
 
+const EVENT_SYSTEM_FOREGROUND: u32 = 3;
+const EVENT_OBJECT_LOCATIONCHANGE: u32 = 0x800b;
+
 unsafe extern "system" fn foreground_proc(
     _: Handle,
-    _: u32,
-    _: Handle,
-    _: i32,
-    _: i32,
+    event: u32,
+    hwnd: Handle,
+    object: i32,
+    child: i32,
     _: u32,
     _: u32,
 ) {
-    // WinEvent callbacks may run during other Win32 calls on the pump thread.
-    // Only record a pending check and signal; the pump owns the worker state.
+    // No worker borrow here. Coalescing wakeups must not lose a transient
+    // switch or resize that is undone before the pump processes the event.
+    let target = TARGET_WINDOW.with(Cell::get);
+    if event == EVENT_OBJECT_LOCATIONCHANGE {
+        if target == 0
+            || hwnd != target
+            || object != 0
+            || child != 0
+            || geometry(hwnd) == TARGET_BOUNDS.with(Cell::get)
+        {
+            return;
+        }
+        GEOMETRY_CHANGED.with(|changed| changed.set(true));
+    } else if target != 0 && hwnd != target {
+        LOST_FOCUS.with(|lost| lost.set(true));
+    }
     FOREGROUND_CHANGED.with(|changed| {
         if !changed.replace(true) {
             FOREGROUND_WAKE.with(|wake| {
@@ -499,11 +691,52 @@ impl Drop for Wake {
     }
 }
 
+// Install and retire the process-scoped location listener in the pump,
+// never from a low-level keyboard/mouse callback.
+#[derive(Default)]
+struct LocationWatch {
+    pid: u32,
+    hook: Handle,
+}
+
+impl LocationWatch {
+    fn follow(&mut self, pid: u32) {
+        if pid == self.pid {
+            return;
+        }
+        if self.hook != 0 {
+            unsafe {
+                UnhookWinEvent(self.hook);
+            }
+            self.hook = 0;
+        }
+        self.pid = pid;
+        if pid != 0 {
+            self.hook = unsafe {
+                SetWinEventHook(
+                    EVENT_OBJECT_LOCATIONCHANGE,
+                    EVENT_OBJECT_LOCATIONCHANGE,
+                    0,
+                    foreground_proc,
+                    pid,
+                    0,
+                    0,
+                )
+            };
+        }
+    }
+}
+
+impl Drop for LocationWatch {
+    fn drop(&mut self) {
+        self.follow(0);
+    }
+}
+
 struct ForegroundWatch(Handle);
 
 impl ForegroundWatch {
     fn new(wake: &Wake) -> Option<Self> {
-        const EVENT_SYSTEM_FOREGROUND: u32 = 3;
         const WINEVENT_OUTOFCONTEXT: u32 = 0;
         FOREGROUND_WAKE.with(|slot| slot.set(wake.0));
         let hook = unsafe {
@@ -692,7 +925,10 @@ fn run(
     let foreground_watch = ForegroundWatch::new(&wake);
     STATE.with(|state| {
         *state.borrow_mut() = Some(Worker::new(
-            Windows(Instant::now()),
+            Windows {
+                clock: Instant::now(),
+                game: None,
+            },
             supported,
             Arc::clone(&shared),
             foreground_watch.is_some(),
@@ -729,6 +965,7 @@ fn run(
 }
 
 fn pump(shared: &Shared, wake: &Wake, msg: &mut Msg) -> std::result::Result<(), u32> {
+    let mut location_watch = LocationWatch::default();
     let mut action_timer = ActionTimer::new();
     let mut handles = [wake.0, 0];
     while !shared.quit.load(Ordering::Acquire) {
@@ -751,7 +988,7 @@ fn pump(shared: &Shared, wake: &Wake, msg: &mut Msg) -> std::result::Result<(), 
             break;
         }
         let commands = std::mem::take(&mut *shared.commands.lock().unwrap());
-        let (deadline, action_deadline, clock) = STATE.with(|state| {
+        let (deadline, action_deadline, clock, pid) = STATE.with(|state| {
             let mut state = state.borrow_mut();
             let worker = state.as_mut().unwrap();
             if FOREGROUND_CHANGED.with(|changed| changed.replace(false)) {
@@ -767,17 +1004,26 @@ fn pump(shared: &Shared, wake: &Wake, msg: &mut Msg) -> std::result::Result<(), 
                 worker.command(command);
                 drain_pending(worker);
             }
+            let deadline = service_inputs(worker);
+            let watch = worker.observe_foreground();
+            let deadline = if input_pending() {
+                service_inputs(worker)
+            } else {
+                deadline
+            };
             (
-                service_inputs(worker),
+                deadline.into_iter().chain(watch).min(),
                 worker.action_deadline(),
-                worker.platform,
+                worker.platform.clock,
+                worker.platform.game.as_ref().map_or(0, |game| game.pid),
             )
         });
         if shared.quit.load(Ordering::Acquire) {
             break;
         }
+        location_watch.follow(pid);
         let retry_notification = notify_ui(shared);
-        let now = clock.now();
+        let now = clock.elapsed();
         let mut delay = deadline.map(|at| at.saturating_sub(now));
         if retry_notification {
             let retry = Duration::from_millis(NOTIFY_RETRY_MS.into());
@@ -876,4 +1122,152 @@ fn physical_mouse_buttons() {
     assert_eq!(mouse_key(0x204, 0), Some((2, true)));
     assert_eq!(mouse_key(0x208, 0), Some((4, false)));
     assert_eq!(mouse_key(0x20a, 0), None);
+}
+
+#[test]
+fn blue_archive_matches_only_the_process_basename() {
+    for (path, ok) in [
+        (r"C:\Games\BlueArchive.exe", true),
+        (r"D:\游戏\BLUEARCHIVE.EXE", true),
+        ("BlueArchive.exe.bak", false),
+        ("OtherBlueArchive.exe", false),
+        (r"C:\BlueArchive.exe\launcher.exe", false),
+        ("Blue Archive", false),
+        ("", false),
+    ] {
+        assert_eq!(game_image(&path.encode_utf16().collect::<Vec<_>>()), ok);
+    }
+    let host = Process::open(unsafe { GetCurrentProcessId() }).unwrap();
+    assert!(host.alive());
+    assert!(!host.is_game());
+    assert!(Process::open(0).is_err());
+}
+
+#[test]
+fn returning_before_the_pump_wakes_does_not_erase_focus_loss() {
+    TARGET_WINDOW.with(|v| v.set(42));
+    unsafe {
+        foreground_proc(0, 3, 42, 0, 0, 0, 0);
+        assert!(!LOST_FOCUS.with(Cell::get));
+        foreground_proc(0, 3, 52, 0, 0, 0, 0);
+        foreground_proc(0, 3, 42, 0, 0, 0, 0);
+    }
+    assert!(LOST_FOCUS.with(Cell::get));
+    TARGET_WINDOW.with(|v| v.set(0));
+    LOST_FOCUS.with(|v| v.set(false));
+    FOREGROUND_CHANGED.with(|v| v.set(false));
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "desktop check: own off-screen window and process-scoped WinEvent hook"]
+fn desktop_location_changes_reach_the_game_watcher() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn CreateWindowExW(
+            ex: u32,
+            class: *const u16,
+            title: *const u16,
+            style: u32,
+            x: i32,
+            y: i32,
+            width: i32,
+            height: i32,
+            parent: Handle,
+            menu: Handle,
+            module: Handle,
+            param: *const c_void,
+        ) -> Handle;
+        fn SetWindowPos(
+            hwnd: Handle,
+            after: Handle,
+            x: i32,
+            y: i32,
+            width: i32,
+            height: i32,
+            flags: u32,
+        ) -> i32;
+        fn DestroyWindow(hwnd: Handle) -> i32;
+    }
+    struct TestWindow(Handle);
+    impl Drop for TestWindow {
+        fn drop(&mut self) {
+            unsafe {
+                DestroyWindow(self.0);
+            }
+        }
+    }
+    assert_eq!(size_of::<MonitorInfo>(), 40);
+    let class: Vec<_> = "STATIC".encode_utf16().chain([0]).collect();
+    // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, WS_POPUP | WS_VISIBLE.
+    let window = TestWindow(unsafe {
+        CreateWindowExW(
+            0x08000080,
+            class.as_ptr(),
+            ptr::null(),
+            0x90000000,
+            -30000,
+            -30000,
+            100,
+            100,
+            0,
+            0,
+            0,
+            ptr::null(),
+        )
+    });
+    let hwnd = window.0;
+    assert_ne!(hwnd, 0);
+    let mut watch = LocationWatch::default();
+    watch.follow(unsafe { GetCurrentProcessId() });
+    assert_ne!(watch.hook, 0);
+    TARGET_WINDOW.with(|v| v.set(hwnd));
+    for (x, width) in [(-30000, 180), (-29900, 180)] {
+        let before = geometry(hwnd).unwrap();
+        TARGET_BOUNDS.with(|v| v.set(Some(before)));
+        GEOMETRY_CHANGED.with(|v| v.set(false));
+        unsafe {
+            foreground_proc(0, EVENT_OBJECT_LOCATIONCHANGE, hwnd, 0, 0, 0, 0);
+            assert!(!GEOMETRY_CHANGED.with(Cell::get));
+            assert_ne!(SetWindowPos(hwnd, 0, x, -30000, width, 100, 0x14), 0);
+        }
+        assert_ne!(geometry(hwnd), Some(before));
+        assert_eq!(geometry(hwnd).unwrap().client, [x, -30000, width, 100]);
+        let until = Instant::now() + Duration::from_secs(2);
+        let mut msg = Msg::default();
+        while Instant::now() < until && !GEOMETRY_CHANGED.with(Cell::get) {
+            unsafe {
+                MsgWaitForMultipleObjectsEx(0, ptr::null(), 20, 0x04ff, 4);
+                while PeekMessageW(&mut msg, 0, 0, 0, 1) != 0 {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+        }
+        assert!(GEOMETRY_CHANGED.with(Cell::get));
+    }
+    // A framed window must exclude its title bar and resize borders.
+    let framed = TestWindow(unsafe {
+        CreateWindowExW(
+            0x08000080,
+            class.as_ptr(),
+            ptr::null(),
+            0x00cf0000,
+            -30000,
+            -30000,
+            640,
+            480,
+            0,
+            0,
+            0,
+            ptr::null(),
+        )
+    });
+    assert_ne!(framed.0, 0);
+    let bounds = geometry(framed.0).unwrap();
+    let [x, y, width, height] = bounds.client;
+    assert!(x >= bounds.window[0] && y > bounds.window[1]);
+    assert!(width <= bounds.window[2] - bounds.window[0]);
+    assert!(height < bounds.window[3] - bounds.window[1]);
+    assert!(!crate::worker::inside_client(bounds.client, (x, y - 1)));
 }

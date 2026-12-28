@@ -42,7 +42,7 @@ internal sealed partial class MainForm
         var row = grid.Rows[i];
         row.Tag = macro?.Clone();
         row.SetValues(i + 1, macro?.Enabled ?? false, macro?.Key ?? "", ModeNames[(int)(macro?.Technique ?? Technique.Custom)],
-            macro?.SkillKey ?? "1", macro?.X ?? 0, macro?.Y ?? 0, null, macro?.Label ?? "");
+            macro?.SkillKey ?? "1", macro?.Position.DisplayX ?? 0, macro?.Position.DisplayY ?? 0, null, macro?.Label ?? "");
         UpdateCustom(row);
     }
 
@@ -127,7 +127,7 @@ internal sealed partial class MainForm
             if (!hand)
             {
                 timingConfirmed = true;
-                status.Text = L.T("时序已确认。切到目标应用按 F8 启用。");
+                status.Text = L.T("时序已确认。切到 BlueArchive.exe 后自动启用。");
             }
             RefreshSummary();
         }
