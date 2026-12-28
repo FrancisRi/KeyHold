@@ -83,7 +83,7 @@ rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
 
 The build publishes the WinForms app, JSON dependencies and Rust worker to `.build\desktop`. The first build restores packages from NuGet. Save and exit any running instance before using `Start.cmd`. It runs an incremental build and launches only on success. You can also run `KeyHold.exe` in that directory directly. Keep the entire output folder together for portable use. Invoke `tools/Build.ps1` directly for an unattended build, or pass `-Test` for the suite. Run `tools/Package.ps1` to build a portable ZIP with a SHA-256 checksum.
 
-The default suites run **56 Rust tests** and **1,893 C# checks** (315 reference engine and profile/feedback checks, 32 reference worker checks, 1,546 production UI and bridge checks). The old C# engine and worker are test references only. Tests use simulated input to check key releases during skill repeat, rapid switching and emergency stops. UI checks need a Windows desktop. Existing version 1/2 JSON profiles remain compatible.
+The default suites run **69 Rust tests** and **1,893 C# checks** (315 reference engine and profile/feedback checks, 32 reference worker checks, 1,546 production UI and bridge checks). The old C# engine and worker are test references only. Tests use simulated input to check key releases during skill repeat, rapid switching, paired key interception and emergency stops. UI checks need a Windows desktop. Existing version 1/2 JSON profiles remain compatible.
 
 Run `tests/DesktopStartup.ps1` while the new configuration window is open and paused to check the paused state, live cursor coordinates and runtime modules.
 

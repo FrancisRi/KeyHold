@@ -429,7 +429,7 @@ fn release_during_skill_output_cancels_the_loop_and_allows_a_fresh_press() {
         let mut w = worker();
         enable(&mut w, HashMap::from([(50, spam(skill))]));
         let state = RefCell::new(Some(w));
-        let input = |down| route_input(&state, 50, down, |w| w.key(50, down));
+        let input = |down| route_input(&state, 50, down, (0, 0));
         assert!(input(true));
         let mut state_guard = state.borrow_mut();
         let w = state_guard.as_mut().unwrap();
@@ -459,11 +459,11 @@ fn releasing_old_key_inside_new_skill_does_not_cancel_the_new_loop() {
     let mut w = worker();
     enable(&mut w, HashMap::from([(50, spam(49)), (51, spam(50))]));
     let state = Rc::new(RefCell::new(Some(w)));
-    let input = |key, down| route_input(&state, key, down, |w| w.key(key, down));
+    let input = |key, down| route_input(&state, key, down, (0, 0));
     assert!(input(50, true));
     let nested = Rc::downgrade(&state);
     state.borrow_mut().as_mut().unwrap().platform.on_pulse = Some(Box::new(move || {
-        assert!(route_input(&nested.upgrade().unwrap(), 50, false, |w| w.key(50, false)));
+        assert!(route_input(&nested.upgrade().unwrap(), 50, false, (0, 0)));
     }));
     assert!(input(51, true));
     {
@@ -493,12 +493,12 @@ fn nested_release_or_emergency_between_selection_and_click_skips_the_click() {
         let mut w = worker();
         enable(&mut w, HashMap::from([(50, spam(49))]));
         let state = Rc::new(RefCell::new(Some(w)));
-        assert!(route_input(&state, 50, true, |w| w.key(50, true)));
+        assert!(route_input(&state, 50, true, (0, 0)));
         let nested = Rc::clone(&state);
         let mut guard = state.borrow_mut();
         let w = guard.as_mut().unwrap();
         w.platform.on_pulse = Some(Box::new(move || {
-            let input = |key, down| route_input(&nested, key, down, |w| w.key(key, down));
+            let input = |key, down| route_input(&nested, key, down, (0, 0));
             assert!(input(50, true)); // hardware repeat
             if emergency {
                 assert!(input(0x7b, true));
@@ -1457,4 +1457,261 @@ fn preset_capture_expires_and_rejects_a_changed_target() {
     let log = events(&w);
     assert!(log.iter().all(|e| e.kind == STOPPED));
     assert_eq!(log.last().unwrap().reason, Reason::PresetStop as i32);
+}
+
+#[cfg(windows)]
+mod reentrant {
+    use super::*;
+    use crate::windows::{route_input, service_inputs};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    type State = Rc<RefCell<Option<Worker<Fake>>>>;
+    fn init() -> State {
+        let mut w = worker();
+        enable(&mut w, HashMap::from([(49, spam(49)), (50, spam(50))]));
+        Rc::new(RefCell::new(Some(w)))
+    }
+
+    fn input(s: &State, k: Key, d: bool) -> bool {
+        route_input(s, k, d, (0, 0))
+    }
+
+    fn tick(s: &State, t: u64) {
+        let mut guard = s.borrow_mut();
+        let w = guard.as_mut().unwrap();
+        w.platform.time = ms(t);
+        service_inputs(w);
+    }
+
+    fn nested(s: &State, f: impl FnOnce(&State) + 'static) {
+        let sc = s.clone();
+        s.borrow_mut().as_mut().unwrap().platform.on_pulse = Some(Box::new(move || f(&sc)));
+    }
+
+    #[test]
+    fn first_pulse_up_is_paired_and_cancels_click() {
+        let s = init();
+        nested(&s, |s| assert!(input(s, 49, false)));
+        assert!(input(&s, 49, true));
+        tick(&s, 1000);
+        let guard = s.borrow();
+        let w = guard.as_ref().unwrap();
+        assert_eq!(w.platform.events.len(), 2);
+        assert!(w.action_deadline().is_none());
+    }
+
+    #[test]
+    fn takeover() {
+        let s = init();
+        assert!(input(&s, 49, true));
+        nested(&s, |s| {
+            assert!(input(s, 50, true));
+        });
+        tick(&s, 16);
+        assert!(input(&s, 50, false));
+        tick(&s, 32);
+        let guard = s.borrow();
+        let w = guard.as_ref().unwrap();
+        assert_eq!(
+            &w.platform.events[6..],
+            ["key-down:50", "key-up:50", "here", "up"]
+        );
+        assert!(w.action_deadline().is_none());
+    }
+
+    #[test]
+    fn pause() {
+        let s = init();
+        assert!(input(&s, 49, true));
+        nested(&s, |s| {
+            assert!(input(s, 0x77, true));
+        });
+        tick(&s, 16);
+        assert!(input(&s, 0x77, false));
+        tick(&s, 32);
+        let guard = s.borrow();
+        let w = guard.as_ref().unwrap();
+        assert!(
+            w.action_deadline().is_none(),
+            "after F8: {:?}",
+            w.platform.events
+        );
+    }
+
+    #[test]
+    fn emergency_without_trigger_release() {
+        let s = init();
+        assert!(input(&s, 49, true));
+        nested(&s, |s| {
+            assert!(input(s, 0x7b, true));
+        });
+        tick(&s, 16);
+        assert!(input(&s, 0x7b, false));
+        tick(&s, 32);
+        let guard = s.borrow();
+        let w = guard.as_ref().unwrap();
+        assert!(w.action_deadline().is_none());
+        assert_eq!(w.platform.events.len(), 6);
+    }
+
+    #[test]
+    fn repeated_down_and_up_follow_nested_press() {
+        let s = init();
+        assert!(input(&s, 49, true));
+        nested(&s, |s| assert!(input(s, 50, true)));
+        tick(&s, 16);
+        tick(&s, 516);
+        let count = s.borrow().as_ref().unwrap().platform.events.len();
+        assert!(input(&s, 50, true));
+        assert!(input(&s, 50, false));
+        assert_eq!(s.borrow().as_ref().unwrap().platform.events.len(), count);
+    }
+
+    #[test]
+    fn ctrl_f9() {
+        let s = init();
+        assert!(input(&s, 49, true));
+        input(&s, 162, true);
+        nested(&s, |s| {
+            assert!(input(s, 0x78, true));
+        });
+        tick(&s, 16);
+        assert!(input(&s, 0x78, false));
+        tick(&s, 32);
+        assert!(s.borrow().as_ref().unwrap().action_deadline().is_none());
+    }
+
+    #[test]
+    fn nested_up_skips_pending_click() {
+        for key in [49, 50] {
+            let s = init();
+            assert!(input(&s, key, true));
+            nested(&s, move |s| {
+                assert!(input(s, key, false));
+            });
+            tick(&s, 16);
+            tick(&s, 60000);
+            let guard = s.borrow();
+            let w = guard.as_ref().unwrap();
+            assert!(w.action_deadline().is_none());
+            assert_eq!(w.platform.events.len(), 6);
+        }
+    }
+
+    #[test]
+    fn nested_repress_replaces_old_cycle_once() {
+        let s = init();
+        assert!(input(&s, 49, true));
+        nested(&s, |s| {
+            assert!(input(s, 49, false));
+            assert!(input(s, 49, true));
+            assert!(input(s, 49, true));
+        });
+        tick(&s, 16);
+        assert!(input(&s, 49, false));
+        tick(&s, 32);
+        let guard = s.borrow();
+        let w = guard.as_ref().unwrap();
+        assert_eq!(
+            &w.platform.events[6..],
+            ["key-down:49", "key-up:49", "here", "up"]
+        );
+        assert!(w.action_deadline().is_none());
+    }
+
+    #[test]
+    fn nested_f6_captures_once_and_releases_trigger_after_stop() {
+        let s = init();
+        nested(&s, |s| {
+            assert!(input(s, 0x75, true));
+            assert!(input(s, 0x75, true));
+            assert!(input(s, 0x75, false));
+            assert!(!input(s, 50, true));
+        });
+        assert!(input(&s, 49, true));
+        assert!(input(&s, 49, false));
+        assert!(!input(&s, 50, false));
+        let guard = s.borrow();
+        let w = guard.as_ref().unwrap();
+        let log = events(w);
+        assert_eq!(
+            log.iter().map(|e| e.kind).collect::<Vec<_>>(),
+            [STOPPED, POINT]
+        );
+        assert_eq!((log[1].x, log[1].y), (-100, 75));
+        assert_eq!(w.platform.events.len(), 2);
+    }
+
+    #[test]
+    fn nested_custom_stop_tracks_exact_modifiers_in_fifo_order() {
+        let s = init();
+        s.borrow_mut()
+            .as_mut()
+            .unwrap()
+            .command(Command::Shortcuts(0x1200 | 88, 0));
+        nested(&s, |s| {
+            assert!(!input(s, 160, true));
+            assert!(input(s, 88, true));
+            assert!(!input(s, 160, false));
+            assert!(input(s, 88, false));
+        });
+        assert!(input(&s, 49, true));
+        let guard = s.borrow();
+        let w = guard.as_ref().unwrap();
+        assert_eq!(events(w)[0].reason, Reason::PresetStop as i32);
+        assert!(w.action_deadline().is_none());
+        assert_eq!(w.platform.events.len(), 2);
+    }
+
+    #[test]
+    fn nested_physical_drag_prevents_synthetic_click_until_up() {
+        let s = init();
+        nested(&s, |s| assert!(!route_input(s, 1, true, (10, 20))));
+        assert!(input(&s, 49, true));
+        tick(&s, 0);
+        tick(&s, 16);
+        assert_eq!(s.borrow().as_ref().unwrap().platform.events.len(), 4);
+        assert!(!route_input(&s, 1, false, (20, 30)));
+        tick(&s, 32);
+        assert_eq!(
+            &s.borrow().as_ref().unwrap().platform.events[4..],
+            ["key-down:49", "key-up:49", "here", "up"]
+        );
+    }
+
+    #[test]
+    fn nested_passthrough_switch_does_not_swallow_repeat_or_up() {
+        let mut w = worker();
+        let mut p = profile(HashMap::from([(49, spam(51)), (50, spam(52))]));
+        p.suppress = false;
+        w.command(Command::Start(p, 42, w.shared.ticket()));
+        let s = Rc::new(RefCell::new(Some(w)));
+        nested(&s, |s| assert!(!input(s, 50, true)));
+        assert!(!input(&s, 49, true));
+        assert!(!input(&s, 50, true));
+        assert!(!input(&s, 49, false));
+        assert!(!input(&s, 50, false));
+        let guard = s.borrow();
+        let w = guard.as_ref().unwrap();
+        assert_eq!(
+            &w.platform.events[2..],
+            ["key-down:52", "key-up:52", "here", "up"]
+        );
+        assert!(w.action_deadline().is_none());
+    }
+
+    #[test]
+    fn nested_decision_survives_policy_change_before_drain() {
+        let mut w = worker();
+        enable(&mut w, HashMap::from([(49, spam(49))]));
+        w.deferred_input(49, true, (0, 0), false);
+        assert!(!w.key(49, true));
+        assert!(!w.key(49, false));
+        assert!(w.platform.events.is_empty());
+        w.platform.foreground = 99;
+        w.deferred_input(49, true, (0, 0), true);
+        assert!(w.key(49, true));
+        assert!(w.key(49, false));
+        assert!(w.platform.events.is_empty());
+    }
 }

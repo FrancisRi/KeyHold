@@ -171,6 +171,101 @@ pub(crate) enum Capture {
     Point { request: i32 },
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Shortcut {
+    Reserved,
+    Stop,
+    Record,
+    Cancel,
+    Preset,
+    Capture,
+}
+
+// Shared by the live worker and the synchronous hook decision. The hook must
+// answer Windows before SendInput returns, but must never run a macro recursively.
+fn shortcut(
+    key: Key,
+    mods: usize,
+    stop: Key,
+    record: Key,
+    capture: Option<Capture>,
+    supported: bool,
+) -> Option<Shortcut> {
+    use crate::engine::matches_chord;
+    if matches!(key, 0x75 | 0x77 | 0x7b) {
+        Some(Shortcut::Reserved)
+    } else if matches_chord(stop, key, mods) {
+        Some(Shortcut::Stop)
+    } else if matches!(capture, Some(Capture::Preset))
+        && !matches!(key, 16..=18 | 91 | 92 | 160..=165)
+    {
+        Some(Shortcut::Preset)
+    } else if key == 27 && matches!(capture, Some(Capture::Point { .. } | Capture::BindPoint)) {
+        Some(Shortcut::Cancel)
+    } else if record != 0 && matches_chord(record, key, mods) {
+        Some(Shortcut::Record)
+    } else if supported && matches!(capture, Some(Capture::Key | Capture::BindPoint)) {
+        Some(Shortcut::Capture)
+    } else {
+        None
+    }
+}
+
+#[cfg(windows)]
+pub(crate) struct HookState {
+    keys: crate::engine::Interception,
+    control_down: [bool; 256],
+    control_blocked: [bool; 256],
+    supported: [bool; 256],
+    capture: Option<Capture>,
+    stop: Key,
+    record: Key,
+}
+
+#[cfg(windows)]
+impl HookState {
+    // Project the physical edges in arrival order, including modifiers and the
+    // outer press. Do not overwrite a nested up when the outer call returns.
+    pub fn edge(&mut self, key: Key, down: bool) -> bool {
+        let held = std::mem::replace(&mut self.control_down[key], down);
+        let was_down = std::mem::replace(&mut self.keys.down[key], down);
+        if !down {
+            return std::mem::take(&mut self.control_blocked[key])
+                | std::mem::take(&mut self.keys.blocked[key]);
+        }
+        if held || was_down {
+            return self.control_blocked[key] || self.keys.blocked[key];
+        }
+        let mods = crate::engine::modifiers(&self.keys.down);
+        if key == 1 {
+            if matches!(self.capture, Some(Capture::Point { .. })) {
+                self.capture = None;
+                self.control_blocked[key] = true;
+            }
+        } else if shortcut(
+            key,
+            mods,
+            self.stop,
+            self.record,
+            self.capture,
+            self.supported[key],
+        )
+        .is_some()
+        {
+            self.control_blocked[key] = true;
+            self.capture = None;
+            self.keys.bindings = None;
+        } else {
+            self.keys.blocked[key] = self.keys.bindings.as_ref().is_some_and(|bindings| {
+                bindings
+                    .keys()
+                    .any(|&id| crate::engine::matches_chord(id, key, mods))
+            });
+        }
+        self.control_blocked[key] || self.keys.blocked[key]
+    }
+}
+
 pub(crate) struct Worker<P> {
     pub platform: P,
     pub shared: Arc<Shared>,
@@ -227,6 +322,22 @@ impl<P: Platform> Worker<P> {
             last_maintenance: None,
             suspected_release: None,
         }
+    }
+
+    #[cfg(windows)]
+    pub fn hook_state(&self) -> HookState {
+        let mut state = HookState {
+            keys: self.engine.interception(),
+            control_down: self.control_down,
+            control_blocked: self.control_swallowed,
+            supported: self.supported,
+            capture: self.capture,
+            stop: self.stop_chord,
+            record: self.record_chord,
+        };
+        state.control_down[1] = self.record_swallowed;
+        state.control_blocked[1] = self.record_swallowed;
+        state
     }
 
     fn report(&mut self, mut event: Event, emergency: bool) {
@@ -495,6 +606,31 @@ impl<P: Platform> Worker<P> {
         self.engine.deadline()
     }
 
+    // Windows already received the nested hook's answer. A focus change,
+    // capture cancellation or reconfiguration can change the policy before
+    // dispatch. Never claim a passed-through down under a new binding, or
+    // let a swallowed press lose its matching up when a stop wins the race.
+    #[cfg(windows)]
+    pub fn deferred_input(&mut self, key: Key, down: bool, point: Point, blocked: bool) {
+        if down && !blocked && self.hook_state().edge(key, true) {
+            if key == 1 {
+                self.engine.physical_left(true);
+            } else {
+                self.control_down[key] = true;
+                self.engine.mark_down(key);
+            }
+            return;
+        }
+        let actual = self.mouse_button(key, down, point);
+        if down && blocked && !actual {
+            if key == 1 {
+                self.record_swallowed = true;
+            } else {
+                self.control_swallowed[key] = true;
+            }
+        }
+    }
+
     pub fn mouse_button(&mut self, key: Key, down: bool, point: Point) -> bool {
         if key != 1 {
             return self.key(key, down);
@@ -561,12 +697,15 @@ impl<P: Platform> Worker<P> {
         };
         let swallowed = self.engine.swallowed(key);
         let mods = self.engine.modifiers();
-        let stop = crate::engine::matches_chord(self.stop_chord, key, mods);
-        let record =
-            self.record_chord != 0 && crate::engine::matches_chord(self.record_chord, key, mods);
-        let recording = matches!(self.capture, Some(Capture::Point { .. }));
-        let cancel = key == 27 && (recording || matches!(self.capture, Some(Capture::BindPoint)));
-        let result = if matches!(key, 0x75 | 0x77 | 0x7b) {
+        let action = shortcut(
+            key,
+            mods,
+            self.stop_chord,
+            self.record_chord,
+            self.capture,
+            self.supported[key],
+        );
+        let result = if action == Some(Shortcut::Reserved) {
             if down {
                 block = true;
                 self.control_swallowed[key] = true;
@@ -576,11 +715,7 @@ impl<P: Platform> Worker<P> {
             } else {
                 Ok(())
             }
-        } else if first
-            && !stop
-            && matches!(self.capture, Some(Capture::Preset))
-            && !matches!(key, 16..=18 | 91 | 92 | 160..=165)
-        {
+        } else if first && action == Some(Shortcut::Preset) {
             self.cancel_capture();
             self.control_swallowed[key] = true;
             self.engine.mark_down(key);
@@ -593,23 +728,25 @@ impl<P: Platform> Worker<P> {
             });
             block = true;
             Ok(())
-        } else if first && (stop || record || cancel) {
+        } else if first
+            && matches!(
+                action,
+                Some(Shortcut::Stop | Shortcut::Record | Shortcut::Cancel)
+            )
+        {
             self.control_swallowed[key] = true;
             self.engine.mark_down(key);
             block = true;
-            if stop {
+            if action == Some(Shortcut::Stop) {
                 self.shared.invalidate();
                 self.stop(Reason::PresetStop as i32, true)
-            } else if cancel {
+            } else if action == Some(Shortcut::Cancel) {
                 self.shared.invalidate();
                 self.stop(Reason::CaptureCancelled as i32, false)
             } else {
                 self.capture_cursor()
             }
-        } else if matches!(self.capture, Some(Capture::Key | Capture::BindPoint))
-            && first
-            && self.supported[key]
-        {
+        } else if first && action == Some(Shortcut::Capture) {
             let binding = matches!(self.capture, Some(Capture::BindPoint));
             self.cancel_capture();
             self.control_swallowed[key] = true;

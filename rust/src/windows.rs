@@ -1,5 +1,5 @@
 use crate::engine::{Error, Key, Output, Point, Result};
-use crate::worker::{Command, Platform, Shared, Worker};
+use crate::worker::{Command, HookState, Platform, Shared, Worker};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ffi::c_void;
@@ -302,11 +302,18 @@ impl Platform for Windows {
     }
 }
 
+struct PendingInput {
+    key: Key,
+    down: bool,
+    point: Point,
+    blocked: bool,
+}
+
 thread_local! {
     static STATE: RefCell<Option<Worker<Windows>>> = const { RefCell::new(None) };
     // Separate from STATE: Win32 can re-enter a hook while the worker is sending input.
-    static INTERCEPTED: [Cell<bool>; 256] = const { [const { Cell::new(false) }; 256] };
-    static PENDING: RefCell<VecDeque<(Key, bool)>> = const { RefCell::new(VecDeque::new()) };
+    static ROUTING: RefCell<Option<HookState>> = const { RefCell::new(None) };
+    static PENDING: RefCell<VecDeque<PendingInput>> = const { RefCell::new(VecDeque::new()) };
     static FOREGROUND_CHANGED: Cell<bool> = const { Cell::new(false) };
     static FOREGROUND_WAKE: Cell<Handle> = const { Cell::new(0) };
 }
@@ -362,9 +369,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wp: usize, lp: isize) -> isize {
         let event = &*(lp as *const MouseHook);
         if event.flags & 3 == 0 {
             if let Some((key, down)) = mouse_key(wp, event.data) {
-                if dispatch_input(key, down, |worker| {
-                    worker.mouse_button(key, down, (event.point.x, event.point.y))
-                }) {
+                if dispatch_input(key, down, (event.point.x, event.point.y)) {
                     return 1;
                 }
             }
@@ -380,7 +385,7 @@ unsafe extern "system" fn hook_proc(code: i32, wp: usize, lp: isize) -> isize {
             // Ignore injected events before borrowing thread-local state.
             let key = event.vk as usize;
             let down = matches!(wp, 0x100 | 0x104);
-            if dispatch_input(key, down, |worker| worker.key(key, down)) {
+            if dispatch_input(key, down, (0, 0)) {
                 return 1;
             }
         }
@@ -388,25 +393,33 @@ unsafe extern "system" fn hook_proc(code: i32, wp: usize, lp: isize) -> isize {
     CallNextHookEx(0, code, wp, lp)
 }
 
+fn prepare_hooks(worker: &Worker<impl Platform>) {
+    ROUTING.with_borrow_mut(|state| *state = Some(worker.hook_state()));
+}
+
 pub(crate) fn route_input<P: Platform>(
     state: &RefCell<Option<Worker<P>>>,
     key: Key,
     down: bool,
-    dispatch: impl FnOnce(&mut Worker<P>) -> bool,
+    point: Point,
 ) -> bool {
     if key >= 256 {
         return false;
     }
     let Ok(mut state) = state.try_borrow_mut() else {
-        // Keep the original interception decision for repeats and releases.
-        // Never replay a fresh down that has already passed through to the game.
-        let blocked = INTERCEPTED.with(|keys| keys[key].get());
-        let emergency = key == 0x7b && down;
-        if !down || emergency {
-            PENDING.with_borrow_mut(|queue| queue.push_back((key, down)));
-            INTERCEPTED.with(|keys| keys[key].set(emergency));
+        let blocked = ROUTING.with_borrow_mut(|route| route.as_mut().map(|r| r.edge(key, down)));
+        if let Some(blocked) = blocked {
+            PENDING.with_borrow_mut(|queue| {
+                queue.push_back(PendingInput {
+                    key,
+                    down,
+                    point,
+                    blocked,
+                })
+            });
+            return blocked;
         }
-        return blocked || emergency;
+        return false;
     };
     let Some(worker) = state.as_mut() else {
         return false;
@@ -414,8 +427,10 @@ pub(crate) fn route_input<P: Platform>(
     if worker.shared.quit.load(Ordering::Acquire) {
         return false;
     }
-    let blocked = dispatch(worker);
-    INTERCEPTED.with(|keys| keys[key].set(down && blocked));
+    let mut route = worker.hook_state();
+    route.edge(key, down);
+    ROUTING.with_borrow_mut(|slot| *slot = Some(route));
+    let blocked = worker.mouse_button(key, down, point);
     drain_pending(worker);
     blocked
 }
@@ -426,19 +441,15 @@ pub(crate) fn input_pending() -> bool {
 
 fn drain_pending(worker: &mut Worker<impl Platform>) {
     // Pop before dispatch: releasing an owned input can itself run another hook.
-    while let Some((key, down)) = PENDING.with_borrow_mut(VecDeque::pop_front) {
-        if key == 1 {
-            worker.mouse_button(1, false, (0, 0));
-        } else {
-            worker.key(key, down);
-        }
-        INTERCEPTED.with(|keys| keys[key].set(down));
+    while let Some(input) = PENDING.with_borrow_mut(VecDeque::pop_front) {
+        worker.deferred_input(input.key, input.down, input.point, input.blocked);
     }
 }
 
 pub(crate) fn service_inputs(worker: &mut Worker<impl Platform>) -> Option<Duration> {
     loop {
         drain_pending(worker);
+        prepare_hooks(worker);
         let deadline = worker.service();
         // Recompute the wait after a nested release, even for an indefinite hold.
         if !input_pending() {
@@ -447,13 +458,9 @@ pub(crate) fn service_inputs(worker: &mut Worker<impl Platform>) -> Option<Durat
     }
 }
 
-fn dispatch_input(
-    key: Key,
-    down: bool,
-    dispatch: impl FnOnce(&mut Worker<Windows>) -> bool,
-) -> bool {
+fn dispatch_input(key: Key, down: bool, point: Point) -> bool {
     let result = catch_unwind(AssertUnwindSafe(|| {
-        STATE.with(|state| route_input(state, key, down, dispatch))
+        STATE.with(|state| route_input(state, key, down, point))
     }));
     match result {
         Ok(true) => return true,
@@ -702,6 +709,7 @@ fn run(
         }
     }
     drop(foreground_watch);
+    ROUTING.with_borrow_mut(|slot| *slot = None);
     STATE.with(|state| {
         if let Some(mut worker) = state.borrow_mut().take() {
             worker.shutdown();
@@ -747,13 +755,17 @@ fn pump(shared: &Shared, wake: &Wake, msg: &mut Msg) -> std::result::Result<(), 
             let mut state = state.borrow_mut();
             let worker = state.as_mut().unwrap();
             if FOREGROUND_CHANGED.with(|changed| changed.replace(false)) {
+                prepare_hooks(worker);
                 worker.foreground_changed();
+                drain_pending(worker);
             }
             for command in commands {
                 if shared.quit.load(Ordering::Acquire) {
                     break;
                 }
+                prepare_hooks(worker);
                 worker.command(command);
+                drain_pending(worker);
             }
             (
                 service_inputs(worker),

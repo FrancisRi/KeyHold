@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::Duration;
 
 pub(crate) type Key = usize;
@@ -12,6 +13,13 @@ pub(crate) fn matches_chord(id: Key, vk: Key, modifiers: usize) -> bool {
         } else {
             modifiers & required == required
         }
+}
+
+pub(crate) fn modifiers(d: &[bool; 256]) -> usize {
+    usize::from(d[162] || d[163])
+        | (usize::from(d[160] || d[161]) << 1)
+        | (usize::from(d[164] || d[165]) << 2)
+        | (usize::from(d[91] || d[92]) << 3)
 }
 
 pub(crate) type Point = (i32, i32);
@@ -112,10 +120,19 @@ enum MouseHold {
     Click,
 }
 
+type Bindings = HashMap<Key, Vec<Action>>;
+
+#[cfg(windows)]
+pub(crate) struct Interception {
+    pub down: [bool; 256],
+    pub blocked: [bool; 256],
+    pub bindings: Option<Rc<Bindings>>,
+}
+
 pub(crate) struct Engine {
     pub enabled: bool,
     pub active_key: Option<Key>,
-    bindings: HashMap<Key, Vec<Action>>,
+    bindings: Rc<Bindings>,
     suppress: bool,
     down: [bool; 256],
     swallowed: [bool; 256],
@@ -133,7 +150,7 @@ impl Engine {
         Self {
             enabled: false,
             active_key: None,
-            bindings: HashMap::new(),
+            bindings: Rc::default(),
             suppress: false,
             down: [false; 256],
             swallowed: [false; 256],
@@ -153,7 +170,7 @@ impl Engine {
         suppress: bool,
     ) -> Result<()> {
         self.stop(out)?;
-        self.bindings = bindings;
+        self.bindings = Rc::new(bindings);
         self.suppress = suppress;
         Ok(())
     }
@@ -184,11 +201,18 @@ impl Engine {
     }
 
     pub fn modifiers(&self) -> usize {
-        let d = &self.down;
-        usize::from(d[162] || d[163])
-            | (usize::from(d[160] || d[161]) << 1)
-            | (usize::from(d[164] || d[165]) << 2)
-            | (usize::from(d[91] || d[92]) << 3)
+        modifiers(&self.down)
+    }
+
+    // A nested hook needs read-only access to bindings even while output owns
+    // &mut Engine. Share the immutable plan, never the running sequence.
+    #[cfg(windows)]
+    pub fn interception(&self) -> Interception {
+        Interception {
+            down: self.down,
+            blocked: self.swallowed,
+            bindings: (self.enabled && self.suppress).then(|| Rc::clone(&self.bindings)),
+        }
     }
 
     pub fn mark_down(&mut self, key: Key) {

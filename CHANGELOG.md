@@ -1,6 +1,8 @@
 # 更新记录
 
-## 0.6.1 — 2026-12-26 发布，2026-12-27 更新
+## 0.6.1 — 2026-12-26 发布，2026-12-28 更新
+
+**连点中换键、暂停和急停**　修复了后台正在发送选牌输入时，偶尔漏掉下一次按键的问题。此时按下另一技能键可接管连点，松开后立即重按同一键也会开始新一轮。F6、F8、F12 和自定义急停会取消尚未发出的点击。开启拦截时，首次按下、长按重复和松开沿用同一次拦截决定。
 
 **技能连点松键修复**　如果你已下载过 0.6.1，请重新下载本页的 Windows x64 压缩包。连点保持选牌后立即点击，再等 16 ms 进入下一轮。
 
@@ -29,7 +31,7 @@
 
 **安装与指南**　Windows 11 x64 用户请完整解压 `KeyHold-v0.6.1-win-x64.zip` 到新文件夹，退出旧版后运行 `KeyHold.exe`。启动时默认暂停，沿用原配置目录。双击同目录的 `KeyHold 功能与使用指南.html` 可离线查看新版截图、时序示例和 F6 取点步骤。真实输入效果和独占全屏兼容性请在目标应用中确认。
 
-**English** · The December 27 update fixes a missed key release that could leave skill repeat running. Download the ZIP again if you installed v0.6.1 before this fix. For skills 1–5, the new defaults are `Q W E T Y` to select, `1 2 3 5 6` to repeat and `A S D F G` to play from pause. Repeat gaps remain 0 / 16 ms. Play from pause now uses 10 / 7 / 7 ms. Existing settings are preserved. This version also addresses ten audit findings, including stale capture requests, interrupted mouse drags, cursor movement after focus loss and compatibility with older BAauto timing files. Exit the old version and extract the entire Windows x64 ZIP to a fresh folder. Keep the EXE and ABI 6 worker DLL together. Existing profiles are retained. The Chinese offline guide is included.
+**English** · The December 28 update fixes missed skill switches, pause and stop shortcuts during skill repeat. The worker now pairs each intercepted press with its repeats and release, including very short taps. Download the ZIP again if you installed v0.6.1 before this fix. For skills 1–5, the new defaults are `Q W E T Y` to select, `1 2 3 5 6` to repeat and `A S D F G` to play from pause. Repeat gaps remain 0 / 16 ms. Play from pause now uses 10 / 7 / 7 ms. Existing settings are preserved. This version also addresses ten audit findings, including stale capture requests, interrupted mouse drags, cursor movement after focus loss and compatibility with older BAauto timing files. Exit the old version and extract the entire Windows x64 ZIP to a fresh folder. Keep the EXE and ABI 6 worker DLL together. Existing profiles are retained. The Chinese offline guide is included.
 
 ## 0.6.0 — 2026-12-15 发布，2026-12-23 更新
 
