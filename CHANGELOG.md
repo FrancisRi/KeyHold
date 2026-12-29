@@ -2,7 +2,7 @@
 
 ## 0.7.0 — 2026-12-28 预发布，2026-12-29 正式发布
 
-**更新提醒**　正式版沿用通过实机测试的 ABI 9 预发布包，SHA-256 保持不变。已安装该版本的用户无需重新下载。使用首版 v0.7.0（ABI 8）的用户请重新下载并整包解压到新目录，避免混用新旧 EXE 和 DLL。个人配置沿用原目录。
+**更新提醒**　正式版沿用通过实机测试的 ABI 9 程序。本次重新打包只更新了文档，压缩包的 SHA-256 随之变化。已安装 ABI 9 的用户无需重新安装。使用首版 v0.7.0（ABI 8）的用户请重新下载并整包解压到新目录，避免混用新旧 EXE 和 DLL。个人配置沿用原目录。
 
 **原生输入诊断**　默认关闭。暂停后点「输入诊断」开启，复现问题后暂停并导出。本次运行最多保留最近 4,096 条宏和控制事件，含动作时序、接管、释放、跳过原因和系统提交结果。关闭或退出即清空内存记录。双 Esc 的默认 50 毫秒间隔保持不变。
 
@@ -16,7 +16,7 @@
 
 **安装与验证**　退出旧版，将 `KeyHold-v0.7.0-win-x64.zip` 完整解压到新目录，运行 `KeyHold.exe`。请勿混用旧版 DLL。离线指南和示例随包提供。本版通过 97 项 Rust 常规测试、2 项可选测试和 1,983 项 C# 检查。实机测试中未发现功能异常。独占全屏和跨屏 DPI 切换的表现仍需在各自环境中确认。
 
-**English** · The stable release uses the same ZIP as the tested ABI 9 pre-release. It adds opt-in, in-memory input diagnostics and fixes pause, focus, profile recovery and recording issues. Please download the full ZIP again if you installed the original ABI 8 build. KeyHold limits macros to the foreground Blue Archive window. New points and hand calibration follow the game client area across moves and resolution changes. Restore the original window layout, press F6 in the game, then choose **Convert pixels** and save a copy. Keep the original profile for v0.6.1. Extract the complete Windows x64 ZIP into a new folder.
+**English** · The repackaged ZIP updates only the documentation. Its SHA-256 checksum changed, while the ABI 9 binaries remain identical. The stable release adds opt-in, in-memory input diagnostics and fixes pause, focus, profile recovery and recording issues. Please download the full ZIP again if you installed the original ABI 8 build. KeyHold limits macros to the foreground Blue Archive window. New points and hand calibration follow the game client area across moves and resolution changes. Restore the original window layout, press F6 in the game, then choose **Convert pixels** and save a copy. Keep the original profile for v0.6.1. Extract the complete Windows x64 ZIP into a new folder.
 
 ## 0.6.1 — 2026-12-26 发布，2026-12-28 更新
 
