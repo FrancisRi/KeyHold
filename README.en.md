@@ -8,9 +8,9 @@ A background keyboard and mouse macro tool for **Windows 11**. Map a single key 
 
 KeyHold uses WinForms on .NET Framework 4.8 and a Rust worker for the macro engine, keyboard hook, scheduling and simulated input. **KeyHold always starts paused** and runs without an in-game overlay.
 
-**The v0.7.0 pre-release runs macros only while BlueArchive.exe is in the foreground.** Switching to the game enables a ready profile automatically. Switching away releases inputs. After a manual pause or emergency stop, press F8 in the game to resume. Moving or resizing the window cancels pending actions. After the window settles, KeyHold maps saved percentages to the new client area.
+**KeyHold v0.7.0 runs macros only while BlueArchive.exe is in the foreground.** Switching to the game enables a ready profile automatically. Switching away releases inputs. After a manual pause or emergency stop, press F8 in the game to resume. Moving or resizing the window cancels pending actions. After the window settles, KeyHold maps saved percentages to the new client area.
 
-**The updated v0.7.0 pre-release uses ABI 9.** Exit the previous build and extract the full ZIP to a new folder. Keep the EXE and DLL together, including when upgrading from the first v0.7.0 build (ABI 8). To investigate a missed input, pause macros, open **Diagnostics** and enable tracing for this session. Reproduce the issue, pause again and export from the same menu. The worker keeps the last 4,096 macro and control events in memory. Disabling tracing or exiting discards them. The trace excludes ordinary typing, coordinates and window titles. A successful Windows submission cannot confirm that the game processed the input.
+**The stable v0.7.0 release uses the same ZIP as the tested ABI 9 pre-release.** If you already have that build, no download is needed. If you use the original ABI 8 build or an older version, exit KeyHold and extract the full ZIP to a new folder. Keep the EXE and DLL together. To investigate a missed input, pause macros, open **Diagnostics** and enable tracing for this session. Reproduce the issue, pause again and export from the same menu. The worker keeps the last 4,096 macro and control events in memory. Disabling tracing or exiting discards them. The trace excludes ordinary typing, coordinates and window titles. A successful Windows submission cannot confirm that the game processed the input.
 
 ## Features
 
@@ -35,7 +35,7 @@ KeyHold uses WinForms on .NET Framework 4.8 and a Rust worker for the macro engi
 
 ## Download and use
 
-Download the [v0.7.0 pre-release for Windows x64](https://github.com/FrancisRi/KeyHold/releases/download/v0.7.0/KeyHold-v0.7.0-win-x64.zip) or the [stable KeyHold v0.6.1 lightweight portable ZIP for Windows x64](https://github.com/FrancisRi/KeyHold/releases/download/v0.6.1/KeyHold-v0.6.1-win-x64.zip). Release notes and SHA-256 checksums are available in [Releases](https://github.com/FrancisRi/KeyHold/releases).
+Download the [stable v0.7.0 release for Windows x64](https://github.com/FrancisRi/KeyHold/releases/download/v0.7.0/KeyHold-v0.7.0-win-x64.zip). To roll back, download the [KeyHold v0.6.1 portable ZIP for Windows x64](https://github.com/FrancisRi/KeyHold/releases/download/v0.6.1/KeyHold-v0.6.1-win-x64.zip). Release notes and SHA-256 checksums are available in [Releases](https://github.com/FrancisRi/KeyHold/releases).
 
 Requires Windows 11 x64. Extract the complete ZIP and run `KeyHold.exe` from that folder. The lightweight edition uses the system .NET Framework 4.8 or 4.8.1. Use a new directory so the old runtimes do not take up space.
 

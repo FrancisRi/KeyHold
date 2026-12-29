@@ -8,9 +8,9 @@
 
 KeyHold 使用基于 .NET Framework 4.8 的 WinForms 界面和 Rust 后台。宏状态机、键盘钩子、动作调度及模拟输入由 Rust 执行。程序启动时始终暂停，不显示游戏内覆盖层。
 
-**v0.7.0 预发布包已更新至 ABI 9。** 使用首版预发布包（ABI 8）的用户请退出旧版，将新包完整解压到新目录，避免混用 EXE 和 DLL。新功能「输入诊断」默认关闭，仅在本次运行中生效。详见[诊断与导出步骤](使用说明.md#原生输入诊断)。
+**v0.7.0 正式版沿用经实机测试的 ABI 9 预发布包。** 已安装该版本的用户无需重新下载。使用首版预发布包（ABI 8）或更早版本的用户请退出旧版，将新包完整解压到新目录，避免混用 EXE 和 DLL。新功能「输入诊断」默认关闭，仅在本次运行中生效。详见[诊断与导出步骤](使用说明.md#原生输入诊断)。
 
-**v0.7.0 预发布版仅在 BlueArchive.exe 位于前台时运行宏。** 配置就绪后切入游戏自动启用，切出自动暂停。手动暂停或急停后，在游戏中按 F8 恢复。
+**v0.7.0 仅在 BlueArchive.exe 位于前台时运行宏。** 配置就绪后切入游戏自动启用，切出自动暂停。手动暂停或急停后，在游戏中按 F8 恢复。
 
 新取点按游戏客户区百分比保存，拖动、缩放窗口或改变全屏分辨率后自动换算。旧版整数点仍按屏幕像素执行。恢复原窗口位置和大小，在游戏内按 F6，再点「转换旧坐标」并保存，即可整组迁移。详见[坐标与旧配置](使用说明.md#坐标与旧配置)。
 
@@ -39,7 +39,7 @@ v0.4.0 浅色预览：[主界面](docs/screenshots/main-light.png) · [个性化
 
 ## 获取与运行
 
-下载 [KeyHold v0.7.0 预发布版 Windows x64 ZIP](https://github.com/FrancisRi/KeyHold/releases/download/v0.7.0/KeyHold-v0.7.0-win-x64.zip)。如需稳定版，请下载 [KeyHold v0.6.1 Windows x64 轻量便携版 ZIP](https://github.com/FrancisRi/KeyHold/releases/download/v0.6.1/KeyHold-v0.6.1-win-x64.zip)。在 [Releases](https://github.com/FrancisRi/KeyHold/releases) 查看版本说明及 SHA-256 校验文件。也可以下载源码后自行编译。
+下载 [KeyHold v0.7.0 正式版 Windows x64 ZIP](https://github.com/FrancisRi/KeyHold/releases/download/v0.7.0/KeyHold-v0.7.0-win-x64.zip)。如需回退，可下载 [KeyHold v0.6.1 Windows x64 轻量便携版 ZIP](https://github.com/FrancisRi/KeyHold/releases/download/v0.6.1/KeyHold-v0.6.1-win-x64.zip)。在 [Releases](https://github.com/FrancisRi/KeyHold/releases) 查看版本说明及 SHA-256 校验文件。也可以下载源码后自行编译。
 
 轻量版面向 Windows 11 x64，使用系统的 .NET Framework 4.8 或 4.8.1。请解压到新目录并保留所有 DLL 和配置文件。覆盖旧目录会留下旧版运行库。
 
