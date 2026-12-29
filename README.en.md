@@ -8,7 +8,9 @@ A background keyboard and mouse macro tool for **Windows 11**. Map a single key 
 
 KeyHold uses WinForms on .NET Framework 4.8 and a Rust worker for the macro engine, keyboard hook, scheduling and simulated input. **KeyHold always starts paused** and runs without an in-game overlay.
 
-**The v0.7.0 pre-release runs macros only while BlueArchive.exe is in the foreground.** Switching to the game enables a ready profile automatically. Switching away releases inputs. After a manual pause or emergency stop, press F8 in the game to resume. Moving or resizing the window cancels pending actions. After the window settles, KeyHold maps saved percentages to the new client area. Extract the EXE and ABI 8 DLL together into a new folder. Mixing files with v0.6.1 is unsupported.
+**The v0.7.0 pre-release runs macros only while BlueArchive.exe is in the foreground.** Switching to the game enables a ready profile automatically. Switching away releases inputs. After a manual pause or emergency stop, press F8 in the game to resume. Moving or resizing the window cancels pending actions. After the window settles, KeyHold maps saved percentages to the new client area.
+
+**The updated v0.7.0 pre-release uses ABI 9.** Exit the previous build and extract the full ZIP to a new folder. Keep the EXE and DLL together, including when upgrading from the first v0.7.0 build (ABI 8). To investigate a missed input, pause macros, open **Diagnostics** and enable tracing for this session. Reproduce the issue, pause again and export from the same menu. The worker keeps the last 4,096 macro and control events in memory. Disabling tracing or exiting discards them. The trace excludes ordinary typing, coordinates and window titles. A successful Windows submission cannot confirm that the game processed the input.
 
 ## Features
 
@@ -87,7 +89,7 @@ rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
 
 The build publishes the WinForms app, JSON dependencies and Rust worker to `.build\desktop`. The first build restores packages from NuGet. Save and exit any running instance before using `Start.cmd`. It runs an incremental build and launches only on success. You can also run `KeyHold.exe` in that directory directly. Keep the entire output folder together for portable use. Invoke `tools/Build.ps1` directly for an unattended build, or pass `-Test` for the suite. Run `tools/Package.ps1` to build a portable ZIP with a SHA-256 checksum.
 
-The default suites run **85 Rust tests** and **1,938 C# checks** (336 reference engine and profile/feedback checks, 32 reference worker checks, 1,570 production UI and bridge checks). The old C# engine and worker are test references only. Tests use simulated input to check key releases during skill repeat, rapid switching, paired key interception and emergency stops. UI checks need a Windows desktop. Existing version 1/2/3 JSON profiles remain compatible.
+The default suites run **97 Rust tests** and **1,983 C# checks** (338 reference engine and profile/feedback checks, 32 reference worker checks, 1,613 production UI and bridge checks). The old C# engine and worker are test references only. Tests use simulated input to check key releases during skill repeat, rapid switching, paired key interception and emergency stops. UI checks need a Windows desktop. Existing version 1/2/3 JSON profiles remain compatible.
 
 Run `tests/DesktopStartup.ps1` while the new configuration window is open and paused to check the paused state, live cursor coordinates and runtime modules.
 

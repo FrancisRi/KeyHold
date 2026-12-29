@@ -39,6 +39,8 @@ internal static class CoreTests
     }
     private static void ClientCoordinates()
     {
+        Throws(() => ProfileStore.Deserialize("{}"), "unrecognized JSON is not a profile");
+        Throws(() => ProfileStore.Deserialize("""{"schema":"baauto-rs-keys-v2","presets":{},"timing":{}}"""), "preset JSON must not replace profile");
         var area = new ClientArea { Left = -500, Top = 100, Width = 801, Height = 401 };
         Check(area.Normalize(-500, 100).X == 0 && area.Normalize(300, 500).Y == 1, "client edge pixels");
         Throws(() => area.Normalize(301, 100), "right border rejected");

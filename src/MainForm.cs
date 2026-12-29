@@ -15,7 +15,21 @@ namespace KeyHoldMacro
     {
         private readonly Func<MainForm> createForm;
         internal MainForm Window { get { return MainForm as MainForm; } }
-        internal KeyHoldContext() : this(delegate { return new MainForm(); }) { }
+        // The worker owns the emergency/manual pause latch and paired key-ups.
+        // Its lifetime spans every localized window in this application session.
+        private readonly KeyboardWorker session;
+        internal KeyHoldContext()
+        {
+            session = new KeyboardWorker();
+            createForm = () => new MainForm(false, null, session);
+            try { MainForm = createForm(); }
+            catch { session.Dispose(); throw; }
+        }
+        protected override void Dispose(bool disposing)
+        {
+            try { base.Dispose(disposing); }
+            finally { if (disposing) session?.Dispose(); }
+        }
         internal KeyHoldContext(Func<MainForm> factory)
         { createForm = factory; MainForm = createForm(); }
         protected override void OnMainFormClosed(object sender, EventArgs e)
@@ -60,7 +74,8 @@ namespace KeyHoldMacro
         private readonly Func<FeedbackCue, bool> soundSink;
         private bool soundEnabled = true, changingSound;
         private int previewSoundIndex;
-        private readonly bool previewOnly;
+        private readonly bool previewOnly, sharedWorker;
+        private bool profileUnavailable, presetsUnavailable;
         internal string NextLanguage { get; private set; }
         private bool loading, dirty, closing, drainingWorkerEvents;
         private string currentPath, loadedName;
@@ -73,9 +88,10 @@ namespace KeyHoldMacro
         private IntPtr gameWindow;
         public MainForm() : this(false) { }
         internal MainForm(bool previewOnly) : this(previewOnly, null) { }
-        internal MainForm(bool previewOnly, Func<FeedbackCue, bool> feedbackSink)
+        internal MainForm(bool previewOnly, Func<FeedbackCue, bool> feedbackSink, KeyboardWorker session = null)
         {
             this.previewOnly = previewOnly;
+            sharedWorker = session != null;
             if (previewOnly) soundSink = feedbackSink;
             else
             {
@@ -94,8 +110,9 @@ namespace KeyHoldMacro
             }
             try
             {
-                LoadPresetFile();
-                worker = new KeyboardWorker();
+                LoadPresetFile(PresetPath);
+                worker = session ?? new KeyboardWorker();
+                UpdateDiagnosticButton();
                 worker.SetPresets(presets);
                 ConfigureTray();
                 LoadProfile(new Profile(), null);
@@ -321,6 +338,8 @@ namespace KeyHoldMacro
             p.Controls.Add(start);
             FluentButton stop = (FluentButton)CreateButton(L.T("立即停止 · F12"), delegate { EmergencyStop(); }, 170); stop.Tone = FluentButtonTone.Danger; p.Controls.Add(stop);
             p.Controls.Add(CreateButton(L.T("最小化到托盘"), delegate { WindowState = FormWindowState.Minimized; }, 152));
+            diagnosticButton = CreateButton(L.T("输入诊断 ▾"), ShowDiagnostics, 140);
+            p.Controls.Add(diagnosticButton);
             label = FluentUi.Text(L.T("手动暂停后，在游戏中按 F8 恢复。"), 9F, true); label.Padding = new Padding(8, 13, 0, 0); p.Controls.Add(label); root.Controls.Add(p, 0, 2);
             var statusCard = new FluentCard { Dock = DockStyle.Fill, Padding = new Padding(12, 2, 12, 2), CornerRadius = 6, Margin = new Padding(0) };
             var footer = new FluentTableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
@@ -365,6 +384,7 @@ namespace KeyHoldMacro
         }
         private void SetRunning(bool value)
         {
+            diagnosticButton.Enabled = !value;
             language.Enabled = !value; settings.Enabled = !value; start.Enabled = !value; testSound.Enabled = !value;
             tray.Text = value ? L.T("KeyHold：运行中（F12 停止）") : L.T("KeyHold：已暂停");
             runState.Text = value ? L.T("●  运行中") : L.T("●  已暂停");
@@ -414,7 +434,8 @@ namespace KeyHoldMacro
         }
         private void HandleWorkerEvent(WorkerEvent e, FeedbackBatch feedback, ref string warning)
         {
-            feedback.Add(e.Cue, e.StartVersion);
+            if (e.Kind != "autoError" || status.Text != e.Text || status.ForeColor != Palette.Danger)
+                feedback.Add(e.Cue, e.StartVersion);
             // A queued result or acknowledgement can arrive after another capture
             // or a profile change. Row captures also check the original target.
             if (worker != null && (e.Kind is "key" or "preset" or "recorded" or "stopped") &&
@@ -431,8 +452,9 @@ namespace KeyHoldMacro
                 catch (Exception ex)
                 {
                     // Never open a modal dialog on a foreground notification.
+                    if (status.Text != ex.Message || status.ForeColor != Palette.Danger)
+                        feedback.Add(FeedbackCue.Error, e.StartVersion);
                     status.Text = ex.Message; status.ForeColor = Palette.Danger;
-                    feedback.Add(FeedbackCue.Error, e.StartVersion);
                 }
             }
             else if (e.Kind == "start")
@@ -470,13 +492,13 @@ namespace KeyHoldMacro
             else if (e.Kind == "recorded") ReceiveRecording(e);
             else if (e.Kind == "key" && e.Reason == WorkerReason.PointBinding) FinishPointBinding(e.Key);
             else if (e.Kind == "preset") presetEditor?.Receive(e.Key, e.X);
-            else if (e.Kind == "error")
+            else if (e.Kind is "error" or "autoError")
             {
                 if (e.Reason == WorkerReason.OutsideGame) lastCapturedClient = default;
                 captureRow = -1; recording = null; bindingPoint = null;
                 presetEditor?.EndCapture();
-                feedback.Clear(); actionPoint = null; CancelCountdown(); SetRunning(false);
-                if (e.Reason is WorkerReason.PhysicalKey or WorkerReason.Foreground or WorkerReason.OutsideGame or WorkerReason.GeometryChanged)
+                actionPoint = null; CancelCountdown(); SetRunning(false);
+                if (e.Kind == "autoError" || e.Reason is WorkerReason.PhysicalKey or WorkerReason.Foreground or WorkerReason.OutsideGame or WorkerReason.GeometryChanged)
                 {
                     // A rejected target must never pull focus back from the foreground app.
                     warning = null;
@@ -484,7 +506,7 @@ namespace KeyHoldMacro
                     status.ForeColor = Palette.Danger;
                     return;
                 }
-                warning = e.Text; Error(warning, false);
+                feedback.Clear(); warning = e.Text; Error(warning, false);
             }
             else if (e.Kind == "point")
             {
@@ -666,7 +688,7 @@ namespace KeyHoldMacro
                 usePresets.Checked = !p.DisablePresets;
                 for (int i = 0; i < 15; i++) LoadRow(i, i < p.Macros.Count ? p.Macros[i] : null);
                 RefreshSummary();
-                currentPath = path; loadedName = p.Name; dirty = false;
+                currentPath = path; loadedName = p.Name; dirty = false; profileUnavailable = false;
                 Text = "KeyHold · " + p.Name;
                 if (path != null) Remember(path);
             }
@@ -709,7 +731,7 @@ namespace KeyHoldMacro
                     path = Path.Combine(folder, "profile_" + filename + ".json");
                     if (File.Exists(path) && MessageBox.Show(L.T("该名称对应的配置已存在，是否覆盖？"), L.T("保存配置"), MessageBoxButtons.YesNo) != DialogResult.Yes) return false;
                 }
-                ProfileStore.Write(path, p); currentPath = path; loadedName = p.Name; dirty = false;
+                ProfileStore.Write(path, p); profileUnavailable = false; currentPath = path; loadedName = p.Name; dirty = false;
                 Remember(path); RefreshProfiles(); Text = "KeyHold · " + p.Name;
                 status.Text = L.T("配置已保存：") + p.Name; return true;
             }
@@ -749,13 +771,20 @@ namespace KeyHoldMacro
             try
             {
                 string marker = Path.Combine(folder, "last-profile.txt");
-                if (!File.Exists(marker)) return;
-                string file = File.ReadAllText(marker).Trim();
-                if (Path.GetFileName(file) != file) return;
+                string file;
+                try { file = File.ReadAllText(marker).Trim(); }
+                catch (FileNotFoundException) { return; } // No saved choice on first run.
+                if (string.IsNullOrEmpty(file) || Path.GetFileName(file) != file)
+                    throw new InvalidDataException(L.T("请选择包含宏列表或战斗设置的 KeyHold 配置。"));
                 string path = Path.Combine(folder, file);
-                if (File.Exists(path)) { LoadProfile(ProfileStore.Read(path), path); RefreshProfiles(); }
+                LoadProfile(ProfileStore.Read(path), path); RefreshProfiles();
             }
-            catch (Exception ex) { status.Text = L.T("上次配置无法读取，请重新选择或导入：") + ex.Message; }
+            catch (Exception ex)
+            {
+                profileUnavailable = true;
+                status.Text = L.T("上次配置无法读取，请重新选择或导入：") + ex.Message;
+                status.ForeColor = Palette.Danger;
+            }
         }
         private void Error(string message, bool showDialog = true)
         {
@@ -784,7 +813,8 @@ namespace KeyHoldMacro
             if (worker != null)
             {
                 SystemEvents.SessionSwitch -= SessionChanged; SystemEvents.PowerModeChanged -= PowerChanged;
-                worker.Dispose();
+                if (sharedWorker) worker.SetNotificationWindow(IntPtr.Zero);
+                else worker.Dispose();
             }
             if (workerNotifications != null) workerNotifications.Dispose();
             if (audio != null) audio.Dispose();
@@ -794,6 +824,7 @@ namespace KeyHoldMacro
         protected override void Dispose(bool disposing)
         {
             if (disposing) DisposeBackground();
+            if (disposing) diagnosticMenu.Dispose();
             base.Dispose(disposing);
         }
     }

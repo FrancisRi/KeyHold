@@ -64,6 +64,7 @@ impl Output for Fake {
     fn pulse_key(&mut self, key: Key) -> Result<()> {
         self.press_key(key)?;
         self.release_key(key)?;
+        crate::trace::event(22, [key as i32, 2, 2, 0]);
         if self.leave_on_pulse {
             self.foreground = 55;
         }
@@ -118,8 +119,15 @@ impl Platform for Fake {
     fn foreground(&self) -> isize {
         self.foreground
     }
-    fn locked_client(&self) -> Option<[i32; 4]> {
-        self.locked_bounds.map(|g| g.client)
+    fn locked_geometry(&self) -> Option<crate::worker::Geometry> {
+        self.locked_bounds
+    }
+    fn pid(&self, window: isize) -> u32 {
+        if window == 42 {
+            self.game_pid.unwrap_or_default()
+        } else {
+            0
+        }
     }
     fn geometry(&self, _: isize) -> Option<crate::worker::Geometry> {
         self.bounds
@@ -382,7 +390,10 @@ fn worker_with_foreground_notifications(foreground_notifications: bool) -> Worke
         Fake {
             foreground: 42,
             game_pid: Some(101),
-            bounds: Some(Default::default()),
+            bounds: Some(crate::worker::Geometry {
+                client: [-1000, -500, 3000, 1500],
+                ..Default::default()
+            }),
             ..Fake::default()
         },
         supported,
@@ -968,7 +979,10 @@ fn emergency_invalidates_queued_captures_and_replacements() {
         Capture::Key,
         Capture::BindPoint,
         Capture::Preset,
-        Capture::Point { request: 42 },
+        Capture::Point {
+            hint: 42,
+            request: 42,
+        },
     ] {
         let mut w = worker();
         let pending = w.shared.request_capture(capture);
@@ -984,7 +998,10 @@ fn emergency_invalidates_queued_captures_and_replacements() {
     }
     let mut w = worker();
     let old = w.shared.request_capture(Capture::Key);
-    let next = w.shared.request_capture(Capture::Point { request: 7 });
+    let next = w.shared.request_capture(Capture::Point {
+        hint: 42,
+        request: 7,
+    });
     w.command(old);
     w.command(next);
     assert!(!w.key(69, true));
@@ -1325,7 +1342,10 @@ fn record_consumes_only_one_physical_click_and_can_be_cancelled() {
     let mut w = worker();
     assert!(!w.mouse_button(1, true, (0, 0)));
     assert!(!w.mouse_button(1, false, (0, 0)));
-    w.command(w.shared.request_capture(Capture::Point { request: 0 }));
+    w.command(w.shared.request_capture(Capture::Point {
+        hint: 42,
+        request: 0,
+    }));
     assert_eq!(events(&w)[0].reason, Reason::RecordReady as i32);
     assert!(w.mouse_button(1, true, (-72, 85)));
     assert!(w.mouse_button(1, false, (0, 0)));
@@ -1336,7 +1356,10 @@ fn record_consumes_only_one_physical_click_and_can_be_cancelled() {
     );
     assert!(!w.mouse_button(1, true, (0, 0)));
     assert!(!w.mouse_button(1, false, (0, 0)));
-    w.command(w.shared.request_capture(Capture::Point { request: 0 }));
+    w.command(w.shared.request_capture(Capture::Point {
+        hint: 42,
+        request: 0,
+    }));
     press(&mut w, 0x7b);
     assert!(!w.mouse_button(1, true, (0, 0)));
     assert!(w.platform.events.is_empty());
@@ -1368,7 +1391,10 @@ fn f6_and_record_alias_sample_once_per_press_without_stealing_clicks() {
     let mut w = worker();
     w.command(Command::Shortcuts(0x178, 70));
     for key in [0x75, 70] {
-        w.command(w.shared.request_capture(Capture::Point { request: 3 }));
+        w.command(w.shared.request_capture(Capture::Point {
+            hint: 42,
+            request: 3,
+        }));
         events(&w);
         w.platform.bounds.as_mut().unwrap().client = [-100, 20, 200, 100];
         w.platform.cursor = Some((-42, 80));
@@ -1402,7 +1428,10 @@ fn toolbar_recording_accepts_an_external_click_and_preserves_the_pair_after_stop
     w.platform.foreground = 99;
     w.platform.hit = Some(42);
     w.command(Command::Shortcuts(0x178, 0));
-    w.command(w.shared.request_capture(Capture::Point { request: 17 }));
+    w.command(w.shared.request_capture(Capture::Point {
+        hint: 42,
+        request: 17,
+    }));
     assert_eq!(w.service(), Some(Duration::from_secs(15)));
     w.platform.bounds.as_mut().unwrap().client = [-500, 40, 1200, 720];
     assert!(w.mouse_button(1, true, (-112, 86)));
@@ -1426,12 +1455,18 @@ fn recording_rejects_own_window_unrelated_window_and_expired_clicks() {
     let mut w = worker();
     for hit in [99, 43, 0] {
         w.platform.hit = Some(hit);
-        w.command(w.shared.request_capture(Capture::Point { request: 0 }));
-        assert!(w.mouse_button(1, true, (4, 4)));
-        assert!(w.mouse_button(1, false, (4, 4)));
+        w.command(w.shared.request_capture(Capture::Point {
+            hint: 42,
+            request: 0,
+        }));
+        assert!(!w.mouse_button(1, true, (4, 4)));
+        assert!(!w.mouse_button(1, false, (4, 4)));
         assert!(events(&w).iter().all(|e| e.kind == STOPPED));
     }
-    w.command(w.shared.request_capture(Capture::Point { request: 0 }));
+    w.command(w.shared.request_capture(Capture::Point {
+        hint: 42,
+        request: 0,
+    }));
     w.platform.time = Duration::from_secs(15);
     assert!(!w.mouse_button(1, true, (4, 4)));
     assert!(!w.mouse_button(1, false, (4, 4)));
@@ -1486,11 +1521,17 @@ fn preset_capture_expires_and_rejects_a_changed_target() {
     assert_eq!(w.service(), None);
     assert!(!w.key(69, true));
     assert!(!w.key(69, false));
-    w.command(w.shared.request_capture(Capture::Point { request: 0 }));
+    w.command(w.shared.request_capture(Capture::Point {
+        hint: 42,
+        request: 0,
+    }));
     w.platform.hit = Some(43);
-    assert!(w.mouse_button(1, true, (10, 50)));
-    assert!(w.mouse_button(1, false, (10, 50)));
-    w.command(w.shared.request_capture(Capture::Point { request: 0 }));
+    assert!(!w.mouse_button(1, true, (10, 50)));
+    assert!(!w.mouse_button(1, false, (10, 50)));
+    w.command(w.shared.request_capture(Capture::Point {
+        hint: 42,
+        request: 0,
+    }));
     press(&mut w, 27);
     assert!(!w.mouse_button(1, true, (0, 0)));
     w.command(w.shared.request_capture(Capture::Preset));
@@ -1931,7 +1972,10 @@ fn no_auto_start_during_recording_or_outside_game() {
     assert!(events(&w).is_empty());
     w.platform.game_pid = Some(101);
     w.platform.foreground = 52;
-    w.command(w.shared.request_capture(Capture::Point { request: 7 }));
+    w.command(w.shared.request_capture(Capture::Point {
+        hint: 42,
+        request: 7,
+    }));
     events(&w);
     w.platform.foreground = 42;
     w.observe_foreground();
@@ -2015,7 +2059,10 @@ fn missing_geometry_cancels_delayed_click_and_emergency_cancels_rearm() {
 #[test]
 fn resizing_during_point_capture_discards_old_request() {
     let mut w = worker();
-    w.command(w.shared.request_capture(Capture::Point { request: 25 }));
+    w.command(w.shared.request_capture(Capture::Point {
+        hint: 42,
+        request: 25,
+    }));
     events(&w);
     w.observe_foreground();
     assert!(w.platform.locked.is_some());
@@ -2064,4 +2111,295 @@ fn client_change_releases_then_rebinds_the_original_plan() {
     }
     assert!(w.key(70, true));
     assert_eq!(w.platform.events.last().unwrap(), "move:200,300");
+}
+
+#[test]
+fn auto_start_requires_the_geometry_that_was_stable_when_requested() {
+    let mut w = worker_with_foreground_notifications(true);
+    enable(&mut w, simple());
+    w.platform.bounds.as_mut().unwrap().client = [0, 0, 1200, 720];
+    w.foreground_changed();
+    events(&w);
+    assert_eq!(w.observe_foreground(), Some(ms(150)));
+    w.platform.time = ms(150);
+    w.observe_foreground();
+    let request = events(&w)[0];
+    w.platform.time = ms(151);
+    w.platform.bounds.as_mut().unwrap().client = [0, 0, 1600, 900];
+    w.command(Command::AutoStart(profile(simple()), 42, request.ticket));
+    assert!(!events(&w).iter().any(|e| e.kind == RUNNING));
+    assert_eq!(w.observe_foreground(), Some(ms(301)));
+    w.platform.time = ms(301);
+    w.observe_foreground();
+    let retry = events(&w)[0];
+    assert_eq!(retry.client, [0, 0, 1600, 900]);
+    w.command(Command::AutoStart(profile(simple()), 42, retry.ticket));
+    assert_eq!(events(&w)[0].kind, RUNNING);
+}
+
+#[test]
+fn missing_initial_client_retries_on_same_hwnd_after_settling() {
+    let mut w = worker_with_foreground_notifications(true);
+    w.platform.foreground = 99;
+    w.observe_foreground();
+    w.platform.foreground = 42;
+    w.platform.bounds = None;
+    assert_eq!(w.observe_foreground(), Some(ms(150)));
+    assert!(events(&w).is_empty());
+    w.platform.bounds = Some(Default::default());
+    w.platform.time = ms(150);
+    assert_eq!(w.observe_foreground(), Some(ms(300)));
+    w.platform.time = ms(300);
+    w.observe_foreground();
+    assert_eq!(events(&w)[0].kind, crate::worker::GAME_FOCUSED);
+}
+
+#[test]
+fn reject_old_hand_rect_before_any_card_or_target_output() {
+    let mut w = worker();
+    w.platform.bounds.as_mut().unwrap().client = [500, 0, 800, 600];
+    let hand = crate::engine::Hand {
+        left: 100,
+        top: 400,
+        right: 400,
+        bottom: 530,
+        count: 3,
+        keys: [49, 50, 51, 0, 0],
+    };
+    let mut target = action(Kind::Visit((500000, 500000)), 16, 16);
+    target.relative = true;
+    let plan = vec![
+        action(Kind::HandKey(hand), 1, 0),
+        target,
+        action(Kind::Return, 1, 16),
+        repeat(),
+    ];
+    let id = w.shared.ticket();
+    w.command(Command::Start(profile(HashMap::from([(90, plan)])), 42, id));
+    assert_eq!(events(&w)[0].reason, Reason::OutsideGame as i32);
+    assert!(!w.key(90, true));
+    assert!(w.platform.events.is_empty());
+}
+
+#[test]
+fn direct_record_does_not_consume_unrelated_windows_or_borders() {
+    for (hit, p) in [(77, (10, 10)), (42, (0, 0)), (42, (8, 260))] {
+        let mut w = worker();
+        w.platform.foreground = 99;
+        w.platform.bounds.as_mut().unwrap().client = [0, 20, 300, 240];
+        w.command(w.shared.request_capture(Capture::Point {
+            hint: 42,
+            request: 9,
+        }));
+        w.platform.hit = Some(hit);
+        assert!(!w.mouse_button(1, true, p));
+        assert!(!w.mouse_button(1, false, p));
+        assert!(events(&w).iter().all(|e| e.kind == STOPPED));
+    }
+}
+
+// Optional CPU comparison only. No wall-clock sleeps, hooks or real input.
+#[test]
+#[ignore]
+fn benchmark_routed_macro() {
+    use crate::windows::route_input;
+    use std::{cell::RefCell, time::Instant};
+    for tracing in [false, true] {
+        let mut w = worker();
+        enable(
+            &mut w,
+            HashMap::from([(
+                38,
+                vec![
+                    action(Kind::Pulse(27), 1, 50),
+                    action(Kind::Pulse(27), 1, 0),
+                ],
+            )]),
+        );
+        let state = RefCell::new(Some(w));
+        if tracing {
+            crate::trace::control(1).unwrap();
+        }
+        let mut trials = Vec::new();
+        for _ in 0..13 {
+            let begin = Instant::now();
+            for _ in 0..20000 {
+                assert!(route_input(&state, 38, true, (0, 0)));
+                assert!(route_input(&state, 38, false, (0, 0)));
+                let mut b = state.borrow_mut();
+                let w = b.as_mut().unwrap();
+                w.platform.time += ms(50);
+                crate::windows::service_inputs(w);
+                assert_eq!(w.platform.events.len(), 4);
+                w.platform.events.clear();
+            }
+            trials.push(begin.elapsed().as_nanos() / 20000);
+        }
+        trials.sort();
+        println!(
+            "Worker Up down+up and two simulated Esc, tracing={tracing}: median {} ns {:?}",
+            trials[6], trials
+        );
+        crate::trace::control(0).unwrap();
+    }
+}
+
+#[test]
+fn automatic_errors_are_distinct_and_keep_the_error_cue() {
+    let mut w = worker();
+    let request = switch_to_game(&mut w);
+    w.command(Command::AutoStart(
+        profile(HashMap::new()),
+        42,
+        request.ticket,
+    ));
+    let event = events(&w).pop().unwrap();
+    assert_eq!(
+        (event.kind, event.cue, event.reason),
+        (crate::worker::AUTO_ERROR, 4, Reason::Empty as i32)
+    );
+}
+
+#[test]
+fn occluded_hand_slot_sends_no_key_or_click() {
+    let mut w = worker();
+    let hand = crate::engine::Hand {
+        left: 100,
+        top: 400,
+        right: 400,
+        bottom: 530,
+        count: 3,
+        keys: [49, 50, 51, 0, 0],
+    };
+    enable(
+        &mut w,
+        HashMap::from([(
+            81,
+            vec![
+                action(Kind::HandKey(hand), 1, 0),
+                action(Kind::Visit((80, 70)), 16, 16),
+                action(Kind::Return, 1, 16),
+                repeat(),
+            ],
+        )]),
+    );
+    w.platform.cursor = Some((120, 440));
+    w.platform.hit = Some(77);
+    w.key(81, true);
+    assert!(w.platform.events.is_empty());
+    assert_eq!(events(&w)[0].reason, Reason::OutsideGame as i32);
+}
+
+#[test]
+fn diagnostics_track_macro_steps_release_and_lateness_but_ignore_typing() {
+    use crate::trace::control;
+    let mut w = worker();
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    w.command(Command::Diagnostics(1, tx.clone()));
+    assert!(rx.recv().unwrap().is_some());
+    enable(
+        &mut w,
+        HashMap::from([(
+            38,
+            vec![
+                action(Kind::Pulse(27), 1, 50),
+                action(Kind::Pulse(27), 1, 0),
+            ],
+        )]),
+    );
+    w.command(Command::Diagnostics(3, tx));
+    assert!(rx.recv().unwrap().is_none());
+    let before = control(3).unwrap().len();
+    assert!(!w.key(90, true));
+    assert!(!w.key(90, false));
+    assert_eq!(control(3).unwrap().len(), before);
+    press(&mut w, 38);
+    w.platform.time = ms(51);
+    w.service();
+    let log = control(3).unwrap();
+    assert_eq!(
+        log.iter()
+            .filter(|e| e.code == 22 && e.sequence == 1 && e.data == [27, 2, 2, 0])
+            .count(),
+        2
+    );
+    assert!(log
+        .iter()
+        .any(|e| e.code == 5 && e.step == 2 && e.data == [10, 27, 0, 1000]));
+    assert!(log
+        .iter()
+        .any(|e| e.code == 2 && e.sequence == 1 && e.data[0] == 38));
+    control(0).unwrap();
+}
+
+#[test]
+fn diagnostics_explain_skips_takeover_and_emergency_cancellation() {
+    use crate::trace::control;
+    let mut w = worker();
+    control(1).unwrap();
+    let mut bindings = simple();
+    bindings.insert(
+        38,
+        vec![
+            action(Kind::Pulse(27), 1, 50),
+            action(Kind::Pulse(27), 1, 0),
+        ],
+    );
+    enable(&mut w, bindings);
+    w.platform.physical = Some(27);
+    w.key(38, true);
+    w.key(69, true);
+    w.key(38, false);
+    press(&mut w, 0x7b);
+    let log = control(3).unwrap();
+    assert!(log.iter().any(|e| e.code == 7 && e.data[1] == 27));
+    assert!(log
+        .iter()
+        .any(|e| e.code == 4 && e.sequence == 1 && e.data[0] == 69));
+    assert!(log
+        .iter()
+        .any(|e| e.code == 2 && e.sequence == 1 && e.data[1] == 0));
+    assert!(log
+        .iter()
+        .any(|e| e.code == 3 && e.sequence == 2 && e.data[0] == 3));
+    assert!(log
+        .iter()
+        .any(|e| e.code == 8 && e.data[1] == Reason::F12 as i32));
+    assert!(!log.iter().any(|e| e.code == 22));
+    control(0).unwrap();
+}
+
+#[test]
+fn reused_handle_cannot_finish_old_geometry_retry_or_start_request() {
+    for pending in [true, false] {
+        let mut w = worker_with_foreground_notifications(true);
+        if pending {
+            let request = switch_to_game(&mut w);
+            w.platform.game_pid = Some(102);
+            w.command(Command::AutoStart(profile(simple()), 42, request.ticket));
+        } else {
+            w.platform.foreground = 52;
+            w.observe_foreground();
+            let bounds = w.platform.bounds.take();
+            w.platform.foreground = 42;
+            assert_eq!(w.observe_foreground(), Some(ms(150)));
+            w.platform.game_pid = Some(102);
+            w.platform.bounds = bounds;
+        }
+        for t in [150, 300, 450] {
+            w.platform.time = ms(t);
+            w.observe_foreground();
+        }
+        assert!(events(&w).is_empty());
+        assert!(!w.key(69, true));
+    }
+}
+
+#[test]
+fn abandoned_diagnostic_enable_does_not_record() {
+    let mut w = worker();
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    drop(rx);
+    w.command(Command::Diagnostics(1, tx));
+    assert!(crate::trace::control(3).is_none());
 }

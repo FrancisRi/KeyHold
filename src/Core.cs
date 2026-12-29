@@ -273,7 +273,25 @@ namespace KeyHoldMacro
 
         internal static Profile Deserialize(string json)
         {
-            Profile p = String.IsNullOrWhiteSpace(json) ? null : JsonSerializer.Deserialize<Profile>(json, JsonOptions);
+            if (String.IsNullOrWhiteSpace(json)) throw new ArgumentException(L.T("配置文件为空。"));
+            using var document = JsonDocument.Parse(json, new JsonDocumentOptions { AllowTrailingCommas = true });
+            var root = document.RootElement;
+            bool recognized = false;
+            if (root.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var property in root.EnumerateObject())
+                {
+                    if (property.Name.Equals("schema", StringComparison.OrdinalIgnoreCase) &&
+                        property.Value.ValueKind == JsonValueKind.String &&
+                        property.Value.GetString() == "baauto-rs-keys-v2")
+                        throw new ArgumentException(L.T("这是预设按键文件，请在“预设按键”中导入。"));
+                    if ((property.Name.Equals("Macros", StringComparison.OrdinalIgnoreCase) && property.Value.ValueKind == JsonValueKind.Array) ||
+                        (property.Name.Equals("Battle", StringComparison.OrdinalIgnoreCase) && property.Value.ValueKind == JsonValueKind.Object))
+                        recognized = true;
+                }
+            }
+            if (!recognized) throw new ArgumentException(L.T("请选择包含宏列表或战斗设置的 KeyHold 配置。"));
+            Profile p = root.Deserialize<Profile>(JsonOptions);
             if (p == null) throw new ArgumentException(L.T("配置文件为空。"));
             p.Validate(); p.Version = Schema(p); return p;
         }

@@ -1,6 +1,7 @@
 mod engine;
 #[cfg(test)]
 mod tests;
+mod trace;
 #[cfg(windows)]
 mod windows;
 mod worker;
@@ -142,7 +143,7 @@ mod abi {
 
     #[no_mangle]
     pub extern "C" fn kh_abi_version() -> u32 {
-        8
+        9
     }
 
     #[no_mangle]
@@ -176,6 +177,43 @@ mod abi {
     pub unsafe extern "C" fn kh_destroy(handle: *mut Runtime) {
         if !handle.is_null() {
             drop(Box::from_raw(handle));
+        }
+    }
+
+    // Copy through an owned response. No caller pointer outlives this call,
+    // including when the UI times out waiting for the message pump.
+    #[no_mangle]
+    pub unsafe extern "C" fn kh_diagnostics(
+        handle: *const Runtime,
+        op: i32,
+        dest: *mut crate::trace::Entry,
+        capacity: i32,
+    ) -> i32 {
+        use std::{sync::mpsc, time::Duration};
+        let Some(h) = handle.as_ref() else {
+            return -1;
+        };
+        if !(0..=3).contains(&op)
+            || (op == 3 && (dest.is_null() || capacity < crate::trace::LIMIT as i32))
+        {
+            return -1;
+        }
+        let (reply, result) = mpsc::sync_channel(1);
+        if !h.post(Command::Diagnostics(op, reply)) {
+            return -1;
+        }
+        match result.recv_timeout(Duration::from_secs(2)) {
+            Ok(Some(entries)) => {
+                if !entries.is_empty() {
+                    if op != 3 || entries.len() > capacity as usize {
+                        return -1;
+                    }
+                    ptr::copy_nonoverlapping(entries.as_ptr(), dest, entries.len());
+                }
+                entries.len() as i32
+            }
+            Ok(None) => -2,
+            Err(_) => -1,
         }
     }
 
@@ -259,9 +297,13 @@ mod abi {
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn kh_record_point(handle: *const Runtime, request: i32) -> i32 {
+    pub unsafe extern "C" fn kh_record_point(
+        handle: *const Runtime,
+        request: i32,
+        hint: isize,
+    ) -> i32 {
         let Some(h) = handle.as_ref() else { return 0 };
-        i32::from(h.post(h.shared.request_capture(Capture::Point { request })))
+        i32::from(h.post(h.shared.request_capture(Capture::Point { request, hint })))
     }
 
     #[no_mangle]

@@ -432,8 +432,16 @@ internal static partial class UiTests
         Check(focus.Kind == "gameFocused" && focus.StartVersion == 17 && focus.Window == new IntPtr(42),
             "game foreground notification keeps window and ticket");
         Type api = typeof(KeyboardWorker).GetNestedType("Api", BindingFlags.NonPublic);
-        Check((uint)api.GetMethod("kh_abi_version").Invoke(null, null) == 8u,
+        Check((uint)api.GetMethod("kh_abi_version").Invoke(null, null) == 9u,
             "actual Rust DLL loads without starting a hook");
+        var handleType = typeof(KeyboardWorker).GetNestedType("WorkerHandle", BindingFlags.NonPublic);
+        using (var empty = (IDisposable)Activator.CreateInstance(handleType, IntPtr.Zero))
+        {
+            var diagnostics = api.GetMethod("kh_diagnostics");
+            Check((int)diagnostics.Invoke(null, new object[] { empty, 1, null, 0 }) == -1 &&
+                (int)diagnostics.Invoke(null, new object[] { empty, 3, new DiagnosticEntry[4096], 4096 }) == -1,
+                "native diagnostics accepts managed control and snapshot layouts, rejects a missing worker");
+        }
         bool besideRunner = false;
         using (System.Diagnostics.Process process = System.Diagnostics.Process.GetCurrentProcess())
             foreach (System.Diagnostics.ProcessModule module in process.Modules)
@@ -626,8 +634,89 @@ internal static partial class UiTests
             }
         }
     }
+    private static void CheckDiagnosticsAndStartGuards()
+    {
+        Check(Marshal.SizeOf(typeof(DiagnosticEntry)) == 48, "trace entries match the native ABI");
+        string trace = DiagnosticEntry.Format(new[] {
+            new DiagnosticEntry { Serial = 4, Sequence = 2, ElapsedUs = 51, Step = 1, Code = 22, A = 27, B = 1, C = 2, D = 5 },
+            new DiagnosticEntry { Serial = 5, Code = 8, A = 10, B = (int)WorkerReason.OutsideGame },
+            new DiagnosticEntry { Serial = 6, Code = 5, A = 10, B = 27, D = 100 }
+        });
+        Check(trace.Contains("overwritten=3") && trace.Contains("4\t51\t2\t1\t22\tSendInput KeyPulse key=Esc sent=1/2 win32=5")
+            && trace.Contains("AutoStartError reason=OutsideGame") && trace.Contains("Action Pulse key=Esc gap_ms=0 due_us~0 late_us=100"),
+            "export explains incomplete pulses, errors, timing and overwritten events");
+        using var main = new MainForm(true);
+        var button = Field<Button>(main, "diagnosticButton");
+        var menu = Field<ContextMenuStrip>(main, "diagnosticMenu");
+        Check(button.Text == L.T("输入诊断 ▾") && button.Enabled, "diagnostics off by default");
+        foreach (bool enabled in new[] { false, true, false })
+        {
+            Call(main, "PrepareDiagnosticMenu", enabled);
+            Check(menu.Items.Count == 5 && menu.Items[3].Enabled == enabled && menu.Items[4].Enabled == enabled,
+                "snapshot and clear require tracing");
+        }
+        Call(main, "SetRunning", true);
+        Check(!button.Enabled, "diagnostic operations disabled when running");
+        foreach (var input in new[] {
+            new WorkerNativeEvent { Kind = 10, Reason = (int)WorkerReason.Empty, Cue = 4 },
+            new WorkerNativeEvent { Kind = 4, Reason = (int)WorkerReason.OutsideGame, Cue = 4 } })
+        {
+            var batch = new FeedbackBatch();
+            var e = KeyboardWorker.Decode(input);
+            object[] args = { e, batch, null };
+            Call(main, "HandleWorkerEvent", args);
+            Check(args[2] == null && Field<Label>(main, "status").Text == e.Text &&
+                batch.Take(0) == FeedbackCue.Error && button.Enabled, "nonmodal errors preserve feedback and pause UI");
+            if (input.Kind == 10)
+            {
+                Call(main, "HandleWorkerEvent", args);
+                Check(batch.Take(0) == FeedbackCue.None, "identical unresolved auto-start error stays quiet");
+            }
+        }
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        string folder = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "missing-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            typeof(MainForm).GetField("folder", flags).SetValue(main, folder);
+            Call(main, "TryLoadLast");
+            Check(!Field<bool>(main, "profileUnavailable"), "first run has no broken profile");
+            string marker = Path.Combine(folder, "last-profile.txt");
+            File.WriteAllText(marker, "missing.json");
+            Call(main, "TryLoadLast");
+            void CheckGuard(string text)
+            {
+                try { Call(main, "GetStartProfile"); Check(false, "expected a blocked start"); }
+                catch (TargetInvocationException ex) { Check(ex.InnerException.Message == L.T(text), "no fallback activation"); }
+            }
+            CheckGuard("上次配置未恢复。请读取、导入、新建或确认保存配置后再启用。");
+            Call(main, "LoadProfile", new Profile(), null);
+            Check(!Field<bool>(main, "profileUnavailable"), "explicit profile recovers failed restore");
+            using (File.Open(marker, FileMode.Open, FileAccess.Read, FileShare.None))
+                Call(main, "TryLoadLast");
+            CheckGuard("上次配置未恢复。请读取、导入、新建或确认保存配置后再启用。");
+            File.WriteAllText(Path.Combine(folder, "missing.json"), "{");
+            Call(main, "TryLoadLast");
+            CheckGuard("上次配置未恢复。请读取、导入、新建或确认保存配置后再启用。");
+            Call(main, "LoadProfile", new Profile(), null);
+            string presetPath = Path.Combine(folder, "presets.json");
+            File.WriteAllText(presetPath, ProfileStore.Serialize(new Profile()));
+            Call(main, "LoadPresetFile", presetPath);
+            Check(File.ReadAllText(presetPath) == ProfileStore.Serialize(new Profile()), "wrong file not overwritten");
+            CheckGuard("预设加载失败。请打开“预设按键”，核对并确认应用后再启用。");
+        }
+        finally
+        {
+            File.Delete(Path.Combine(folder, "missing.json"));
+            File.Delete(Path.Combine(folder, "presets.json"));
+            File.Delete(Path.Combine(folder, "last-profile.txt"));
+            Directory.Delete(folder);
+        }
+    }
+
     private static void Run(string[] args)
     {
+        CheckDiagnosticsAndStartGuards();
         var timing = new BattleSettings { Automatic = false, KeyHoldMs = 8, KeyToClickMs = 9, ClickHoldMs = 11, CycleMs = 13, PinMs = 17 };
         using (var custom = new MacroEditor(new Macro { Key = "X" }, _ => { }, () => { }, timing))
         {

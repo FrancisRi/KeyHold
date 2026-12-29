@@ -204,7 +204,7 @@ namespace KeyHoldMacro
         {
             try
             {
-                if (Api.kh_abi_version() != 8) throw ComponentError(null);
+                if (Api.kh_abi_version() != 9) throw ComponentError(null);
                 int[] keys = new int[KeyCatalog.Keys.Count]; KeyCatalog.Keys.Values.CopyTo(keys, 0);
                 uint error;
                 IntPtr value = Api.kh_create(keys, keys.Length, out error);
@@ -222,6 +222,24 @@ namespace KeyHoldMacro
 
         private static InvalidOperationException ComponentError(Exception inner)
         { return new InvalidOperationException(L.T("无法加载 Rust 后台组件。请完整解压同一版本的 x64 发行包。"), inner); }
+
+        internal bool DiagnosticsEnabled { get; private set; }
+
+        internal DiagnosticEntry[] Diagnostics(DiagnosticOperation op)
+        {
+            lock (gate)
+            {
+                var entries = op == DiagnosticOperation.Snapshot ? new DiagnosticEntry[4096] : null;
+                int count = handle.IsClosed ? -1 : Api.kh_diagnostics(handle, (int)op, entries, entries?.Length ?? 0);
+                if (count == -2) throw new InvalidOperationException(L.T("请暂停宏并确认诊断已开启。"));
+                if (count < 0 || count > (entries?.Length ?? 0))
+                    throw new InvalidOperationException(L.T("输入诊断操作失败，请检查后台状态。"));
+                if (op == DiagnosticOperation.Enable || op == DiagnosticOperation.Disable)
+                    DiagnosticsEnabled = op == DiagnosticOperation.Enable;
+                if (entries != null) Array.Resize(ref entries, count);
+                return entries;
+            }
+        }
 
         internal int StartVersion { get { lock (gate) return handle.IsClosed ? 0 : Api.kh_ticket(handle); } }
         public int NewStartRequest() { lock (gate) return handle.IsClosed ? 0 : Api.kh_request_start(handle); }
@@ -262,10 +280,35 @@ namespace KeyHoldMacro
                     throw new InvalidOperationException(L.T("后台监听线程已停止，请重新启动程序。"));
         }
 
+        // Only a hint for a direct click while the settings window still has focus.
+        // The native command pump validates the image and PID before arming.
+        private static IntPtr GameWindowHint()
+        {
+            System.Diagnostics.Process[] games;
+            try { games = System.Diagnostics.Process.GetProcessesByName("BlueArchive"); }
+            catch (InvalidOperationException) { return IntPtr.Zero; }
+            catch (Win32Exception) { return IntPtr.Zero; }
+            try
+            {
+                foreach (var game in games)
+                {
+                    try
+                    {
+                        var hwnd = game.MainWindowHandle;
+                        if (hwnd != IntPtr.Zero) return hwnd;
+                    }
+                    catch (InvalidOperationException) { }
+                    catch (Win32Exception) { }
+                }
+                return IntPtr.Zero;
+            }
+            finally { foreach (var game in games) game.Dispose(); }
+        }
+
         internal void RecordPoint(int request)
         {
             lock (gate)
-                if (handle.IsClosed || Api.kh_record_point(handle, request) == 0)
+                if (handle.IsClosed || Api.kh_record_point(handle, request, GameWindowHint()) == 0)
                     throw new InvalidOperationException(L.T("后台监听线程已停止，请重新启动程序。"));
         }
 
@@ -299,6 +342,7 @@ namespace KeyHoldMacro
                 case 7: kind = "preset"; break;
                 case 8: kind = "recorded"; break;
                 case 9: kind = "gameFocused"; break;
+                case 10: kind = "autoError"; break;
                 default: throw ComponentError(null);
             }
             return new WorkerEvent { Kind = kind, Reason = (WorkerReason)e.Reason,
@@ -379,7 +423,10 @@ namespace KeyHoldMacro
             [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
             public static extern int kh_capture_preset(WorkerHandle handle);
             [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-            public static extern int kh_record_point(WorkerHandle handle, int request);
+            [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
+            public static extern int kh_diagnostics(WorkerHandle handle, int op, [Out] DiagnosticEntry[] entries, int capacity);
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+            public static extern int kh_record_point(WorkerHandle handle, int request, IntPtr hint);
             [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
             public static extern int kh_capture_key(WorkerHandle handle, int bindPoint);
             [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]

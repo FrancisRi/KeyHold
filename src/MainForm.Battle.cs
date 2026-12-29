@@ -89,12 +89,17 @@ internal sealed partial class MainForm
 
     private void ReviewOnLoad()
     {
-        if (!previewOnly && NeedsConfirmation()) EditTiming();
+        if (!previewOnly && !profileUnavailable && !presetsUnavailable && NeedsConfirmation()) EditTiming();
     }
 
     private Profile GetStartProfile()
     {
+        if (profileUnavailable) throw new ArgumentException(L.T("上次配置未恢复。请读取、导入、新建或确认保存配置后再启用。"));
+        if (presetsUnavailable) throw new ArgumentException(L.T("预设加载失败。请打开“预设按键”，核对并确认应用后再启用。"));
         var p = GetProfile();
+        if (!p.Macros.Any(m => m.Enabled && !occupied.Contains(KeyCatalog.Keys[m.Key])) &&
+            (p.DisablePresets || !PresetKeys.Roles.Any(r => !PresetKeys.Global(r) && presets.Presets[r].Enabled)))
+            throw new ArgumentException(L.T("至少启用一个宏后才能开始。"));
         if (NeedsConfirmation())
             throw new ArgumentException(L.T("请先打开“启动前确认 · 时序”，确认最速出牌参数后再启用。"));
         var timing = BattleSettings.Resolve(p.Battle);

@@ -205,18 +205,35 @@ fn mouse_move((x, y): Point) -> Result<Input> {
     ))
 }
 
-fn send(inputs: &[Input], failure: fn(u32) -> Error) -> Result<()> {
-    if unsafe {
-        SendInput(
-            inputs.len() as u32,
-            inputs.as_ptr(),
-            size_of::<Input>() as i32,
-        )
-    } == inputs.len() as u32
-    {
+// Capture the native result before any diagnostics call can change LastError.
+fn send(inputs: &[Input], failure: fn(u32) -> Error, operation: i32, vk: Key) -> Result<()> {
+    let requested = inputs.len() as u32;
+    let sent = unsafe { SendInput(requested, inputs.as_ptr(), size_of::<Input>() as i32) };
+    let error = if sent == requested {
+        0
+    } else {
+        unsafe { GetLastError() }
+    };
+    send_result(operation, vk, requested, sent, error, failure)
+}
+
+#[inline]
+fn send_result(
+    operation: i32,
+    vk: Key,
+    requested: u32,
+    sent: u32,
+    error: u32,
+    failure: fn(u32) -> Error,
+) -> Result<()> {
+    crate::trace::event(
+        operation,
+        [vk as i32, sent as i32, requested as i32, error as i32],
+    );
+    if sent == requested {
         Ok(())
     } else {
-        Err(failure(unsafe { GetLastError() }))
+        Err(failure(error))
     }
 }
 
@@ -238,7 +255,12 @@ fn key_input(key: Key, up: bool) -> Input {
 }
 
 fn send_key(key: Key, up: bool) -> Result<()> {
-    send(&[key_input(key, up)], Error::Keyboard)
+    send(
+        &[key_input(key, up)],
+        Error::Keyboard,
+        if up { 21 } else { 20 },
+        key,
+    )
 }
 
 struct Process(Handle);
@@ -392,25 +414,37 @@ impl Output for Windows {
         }
     }
     fn press_here(&mut self) -> Result<()> {
-        send(&[mouse_input(0, 0, 2)], Error::Mouse)
+        send(&[mouse_input(0, 0, 2)], Error::Mouse, 23, 0)
     }
     fn pulse_key(&mut self, key: Key) -> Result<()> {
         send(
             &[key_input(key, false), key_input(key, true)],
             Error::Keyboard,
+            22,
+            key,
         )
     }
     fn pulse_click(&mut self) -> Result<()> {
-        send(&[mouse_input(0, 0, 2), mouse_input(0, 0, 4)], Error::Mouse)
+        send(
+            &[mouse_input(0, 0, 2), mouse_input(0, 0, 4)],
+            Error::Mouse,
+            24,
+            0,
+        )
     }
     fn press_at(&mut self, point: Point) -> Result<()> {
-        send(&[mouse_move(point)?, mouse_input(0, 0, 2)], Error::Mouse)
+        send(
+            &[mouse_move(point)?, mouse_input(0, 0, 2)],
+            Error::Mouse,
+            25,
+            0,
+        )
     }
     fn move_to(&mut self, point: Point) -> Result<()> {
-        send(&[mouse_move(point)?], Error::Mouse)
+        send(&[mouse_move(point)?], Error::Mouse, 26, 0)
     }
     fn release_mouse(&mut self) -> Result<()> {
-        send(&[mouse_input(0, 0, 4)], Error::Mouse)
+        send(&[mouse_input(0, 0, 4)], Error::Mouse, 27, 0)
     }
     fn press_key(&mut self, key: Key) -> Result<()> {
         send_key(key, false)
@@ -427,8 +461,11 @@ impl Platform for Windows {
     fn geometry(&self, hwnd: Handle) -> Option<Geometry> {
         geometry(hwnd)
     }
-    fn locked_client(&self) -> Option<[i32; 4]> {
-        self.game.as_ref().map(|g| g.bounds.client)
+    fn locked_geometry(&self) -> Option<Geometry> {
+        self.game.as_ref().map(|g| g.bounds)
+    }
+    fn pid(&self, window: Handle) -> u32 {
+        window_pid(window)
     }
     fn is_game(&self, hwnd: Handle) -> bool {
         game_window(hwnd)
@@ -1270,4 +1307,68 @@ fn desktop_location_changes_reach_the_game_watcher() {
     assert!(width <= bounds.window[2] - bounds.window[0]);
     assert!(height < bounds.window[3] - bounds.window[1]);
     assert!(!crate::worker::inside_client(bounds.client, (x, y - 1)));
+}
+
+// Exercise the exported ABI and cross-thread copy without hooks or SendInput.
+#[test]
+fn diagnostics_abi_copies_only_valid_snapshots() {
+    use crate::abi::kh_diagnostics;
+    use crate::trace::{Entry, LIMIT};
+    let shared = Arc::new(Shared::default());
+    let wake = Arc::new(Wake(unsafe {
+        CreateEventW(ptr::null(), 0, 0, ptr::null())
+    }));
+    assert_ne!(wake.0, 0);
+    let state = Arc::clone(&shared);
+    let signal = Arc::clone(&wake);
+    let pump = thread::spawn(move || {
+        let mut worker = Worker::new(
+            Windows {
+                clock: Instant::now(),
+                game: None,
+            },
+            [false; 256],
+            Arc::clone(&state),
+            false,
+        );
+        while !state.quit.load(Ordering::Acquire) {
+            unsafe {
+                WaitForSingleObject(signal.0, 100);
+            }
+            loop {
+                let Some(command) = state.commands.lock().unwrap().pop_front() else {
+                    break;
+                };
+                let enabling = matches!(&command, Command::Diagnostics(1, _));
+                worker.command(command);
+                if enabling {
+                    assert_eq!(
+                        send_result(22, 27, 2, 1, 5, Error::Keyboard),
+                        Err(Error::Keyboard(5))
+                    );
+                    assert_eq!(send_result(27, 0, 1, 1, 0, Error::Mouse), Ok(()));
+                }
+            }
+        }
+    });
+    let runtime = Runtime {
+        shared,
+        wake,
+        thread: Some(pump),
+    };
+    let mut buf = vec![Entry::default(); LIMIT];
+    let cap = LIMIT as i32;
+    unsafe {
+        assert_eq!(kh_diagnostics(&runtime, 3, buf.as_mut_ptr(), cap), -2);
+        assert_eq!(kh_diagnostics(&runtime, 1, ptr::null_mut(), 0), 0);
+        assert_eq!(kh_diagnostics(&runtime, 3, ptr::null_mut(), cap), -1);
+        assert_eq!(kh_diagnostics(&runtime, 3, buf.as_mut_ptr(), cap - 1), -1);
+        assert_eq!(kh_diagnostics(&runtime, 3, buf.as_mut_ptr(), cap), 2);
+        assert_eq!((buf[0].code, buf[0].data), (22, [27, 1, 2, 5]));
+        assert_eq!((buf[1].code, buf[1].data), (27, [0, 1, 1, 0]));
+        assert_eq!(kh_diagnostics(&runtime, 2, ptr::null_mut(), 0), 0);
+        assert_eq!(kh_diagnostics(&runtime, 3, buf.as_mut_ptr(), cap), 0);
+        assert_eq!(kh_diagnostics(&runtime, 0, ptr::null_mut(), 0), 0);
+        assert_eq!(kh_diagnostics(&runtime, 3, buf.as_mut_ptr(), cap), -2);
+    }
 }

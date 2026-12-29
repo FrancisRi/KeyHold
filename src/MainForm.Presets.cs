@@ -13,18 +13,21 @@ internal sealed partial class MainForm
     private PresetKeys presets = PresetKeys.Defaults();
     private PresetEditor presetEditor;
 
-    private void LoadPresetFile()
+    private void LoadPresetFile(string path)
     {
         try
         {
-            if (File.Exists(PresetPath)) presets = PresetKeys.Read(PresetPath);
-            else
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(PresetPath));
-                presets.Save(PresetPath);
-            }
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            try { presets = PresetKeys.Read(path); }
+            catch (FileNotFoundException) { presets.Save(path); }
+            presetsUnavailable = false;
         }
-        catch (Exception ex) { status.Text = L.T("预设文件不可用，已使用默认按键。") + ex.Message; }
+        catch (Exception ex)
+        {
+            presetsUnavailable = true;
+            status.Text = L.T("预设加载失败。请打开“预设按键”，核对并确认应用后再启用。") + ex.Message;
+            status.ForeColor = Palette.Danger;
+        }
     }
 
     private void EditPresets()
@@ -343,6 +346,7 @@ internal sealed partial class MainForm
                     owner.worker.SetPresets(draft);
                 }
                 owner.presets = draft;
+                owner.presetsUnavailable = false;
                 if (changed)
                 {
                     owner.battle = timing;

@@ -1,3 +1,4 @@
+use crate::trace;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
@@ -198,7 +199,9 @@ impl Engine {
         self.displaced = None;
         self.return_on_up = None;
         // Retain physical down and interception bookkeeping until key-up.
-        self.release_outputs(out, false)
+        let released = self.release_outputs(out, false);
+        trace::finish(3);
+        released
     }
 
     pub fn needs_release(&self) -> bool {
@@ -229,6 +232,9 @@ impl Engine {
     pub fn physical_left(&mut self, down: bool) {
         self.down[1] = down;
         if down {
+            if self.mouse != MouseHold::None || self.displaced.is_some() {
+                trace::event(7, [4, 0, 0, 0]);
+            }
             self.mouse = MouseHold::None;
             self.displaced = None;
         }
@@ -269,6 +275,8 @@ impl Engine {
             if out.cursor()? == target {
                 out.check_target(Some(origin))?;
                 out.move_to(origin)?;
+            } else {
+                trace::event(7, [5, 0, 0, 0]);
             }
         }
         Ok(())
@@ -283,6 +291,7 @@ impl Engine {
 
     fn pulse(&mut self, out: &mut impl Output, vk: Key) -> Result<()> {
         if !self.needs_key_down(out, vk) {
+            trace::event(7, [1, vk as i32, 0, 0]);
             return Ok(());
         }
         out.check_target(None)?;
@@ -324,6 +333,7 @@ impl Engine {
             let index = s.index;
             if let Some(gap) = s.finishing_gap {
                 self.release_outputs(out, true)?;
+                trace::event(6, [2, gap as i32, 0, 0]);
                 self.sequence = Some(Sequence {
                     index: index + 1,
                     due: out.now() + Duration::from_millis(gap),
@@ -339,25 +349,40 @@ impl Engine {
                 if self.trigger_released {
                     self.active_key = None;
                     self.release_outputs(out, false)?;
+                    trace::finish(1);
                 }
                 break;
             };
+            trace::action(index, action, s.due, || out.now());
             let finite = match action.kind {
                 // Keep each action's timing, including a loop's only positive wait.
                 // Never drag, reposition or release a user's physical left button.
-                Kind::Click(_) | Kind::Visit(_) | Kind::Here if self.down[1] => true,
-                Kind::Hold(_) if self.down[1] => self.trigger_released,
-                Kind::Move(_) | Kind::Position(_) | Kind::PulseClick if self.down[1] => false,
+                Kind::Click(_)
+                | Kind::Visit(_)
+                | Kind::Here
+                | Kind::Hold(_)
+                | Kind::Move(_)
+                | Kind::Position(_)
+                | Kind::PulseClick
+                    if self.down[1] =>
+                {
+                    trace::event(7, [2, 0, 0, 0]);
+                    matches!(action.kind, Kind::Click(_) | Kind::Visit(_) | Kind::Here)
+                        || (matches!(action.kind, Kind::Hold(_)) && self.trigger_released)
+                }
                 Kind::Loop => {
                     // Only plans with a positive wait per cycle pass ABI validation.
                     self.sequence.as_mut().unwrap().index = 0;
                     continue;
                 }
                 Kind::HandKey(hand) => {
-                    let Some(vk) = hand.slot(out.cursor()?) else {
+                    let cursor = out.cursor()?;
+                    let Some(vk) = hand.slot(cursor) else {
+                        trace::event(7, [3, 0, 0, 0]);
                         self.sequence.as_mut().unwrap().due = out.now() + Duration::from_millis(16);
                         break;
                     };
+                    out.check_target(Some(cursor))?;
                     self.pulse(out, vk)?;
                     false
                 }
@@ -394,11 +419,13 @@ impl Engine {
                     self.mouse == MouseHold::Click
                 }
                 Kind::ReturnOnUp if !self.trigger_released => {
+                    trace::event(6, [3, action.gap as i32, 0, 0]);
                     self.return_on_up = Some(action.gap);
                     self.sequence = None;
                     break;
                 }
                 Kind::ReturnOnUp => {
+                    trace::event(6, [2, action.gap as i32, 0, 0]);
                     self.sequence = Some(Sequence {
                         index: index + 1,
                         due: out.now() + Duration::from_millis(action.gap),
@@ -416,6 +443,8 @@ impl Engine {
                         // Track the output before calling the OS: it can partially succeed.
                         self.held_key = Some(vk);
                         out.press_key(vk)?;
+                    } else {
+                        trace::event(7, [1, vk as i32, 0, 0]);
                     }
                     // Keep the configured hold and gap even when the key was already down.
                     true
@@ -462,6 +491,14 @@ impl Engine {
                 }
             });
             if finite || action.gap != 0 {
+                trace::event(
+                    6,
+                    if finite {
+                        [1, action.duration as i32, 0, 0]
+                    } else {
+                        [2, action.gap as i32, 0, 0]
+                    },
+                );
                 break;
             }
         }
@@ -478,6 +515,7 @@ impl Engine {
 
     fn key_core(&mut self, out: &mut impl Output, key: Key, down: bool) -> Result<bool> {
         if !down {
+            trace::released(key);
             self.down[key] = false;
             let block = std::mem::take(&mut self.swallowed[key]);
             if let Some(key) = self.active_key.filter(|id| id & 255 == key) {
@@ -487,9 +525,11 @@ impl Engine {
                     self.active_key = None;
                     self.release_outputs(out, false)?;
                     self.restore(out)?;
+                    trace::finish(4);
                     return Ok(block);
                 }
                 if let Some(gap) = self.return_on_up.take() {
+                    trace::event(6, [2, gap as i32, 0, 0]);
                     self.sequence = Some(Sequence {
                         index: self.bindings[&key].len() - 1,
                         due: out.now() + Duration::from_millis(gap),
@@ -501,6 +541,7 @@ impl Engine {
                 }
                 if self.sequence.is_none() {
                     self.active_key = None;
+                    trace::finish(1);
                 }
             }
             return Ok(block);
@@ -519,6 +560,7 @@ impl Engine {
             .copied();
         if self.held_key == Some(key) && (binding.is_none() || !self.suppress) {
             // A physical down reaching Windows during a timed tap takes over its up.
+            trace::event(7, [6, key as i32, 0, 0]);
             self.held_key = None;
         }
         let Some(binding) = binding else {
@@ -528,6 +570,9 @@ impl Engine {
             self.swallowed[key] = true;
         }
         let key = binding;
+        if self.active_key.is_some() {
+            trace::event(4, [binding as i32, self.sequence.is_some() as i32, 0, 0]);
+        }
         self.sequence = None;
         self.return_on_up = None;
         // Battle clicks are independent. In particular, never keep dragging while
@@ -540,6 +585,8 @@ impl Engine {
         });
         self.release_outputs(out, !independent)?;
         self.restore(out)?;
+        trace::finish(2);
+        trace::begin(binding, self.suppress);
         self.active_key = Some(key);
         self.trigger_released = false;
         self.sequence = Some(Sequence {

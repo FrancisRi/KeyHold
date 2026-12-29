@@ -1,6 +1,12 @@
 # 更新记录
 
-## 0.7.0 — 2026-12-28 预发布版
+## 0.7.0 — 2026-12-28 预发布，2026-12-29 更新
+
+**更新提醒**　预发布包已从 ABI 8 升至 ABI 9。已下载首版 v0.7.0 的用户请重新下载并整包解压到新目录，避免混用新旧 EXE 和 DLL。个人配置沿用原目录。
+
+**原生输入诊断**　默认关闭。暂停后点「输入诊断」开启，复现问题后暂停并导出。本次运行最多保留最近 4,096 条宏和控制事件，含动作时序、接管、释放、跳过原因和系统提交结果。关闭或退出即清空内存记录。双 Esc 的默认 50 毫秒间隔保持不变。
+
+**审计修复**　切换语言后保留手动暂停与急停状态。窗口变化期间重新核对进程、客户区及稳定时间。恢复配置失败时保持暂停，防止误导入预设。自动启用失败不抢焦点，保留错误提示音。选牌前检查手牌区域和遮挡，录点时放行其他程序及标题栏的点击。
 
 **游戏前台自动启停**　宏仅在 `BlueArchive.exe` 位于前台时运行。配置就绪后切入游戏自动启用，切出立即暂停并释放输入。手动暂停或急停后，回到游戏按 F8 恢复。
 
@@ -8,9 +14,9 @@
 
 **旧配置迁移**　v1～v3 配置仍可读取，整数坐标继续按桌面像素执行。先恢复原窗口位置和大小，在游戏内按 F6，再回到主窗口点「转换旧坐标」。核对后另存一份。旧版程序无法读取含百分比坐标的 v4 配置。
 
-**安装与验证**　退出旧版，将 `KeyHold-v0.7.0-win-x64.zip` 完整解压到新目录，运行 `KeyHold.exe`。请勿混用旧版 DLL。离线指南和示例随包提供。本版通过 85 项 Rust 常规测试、1 项 Windows 窗口测试和 1,938 项 C# 检查。真实游戏输入、独占全屏及跨屏 DPI 切换仍需实测。
+**安装与验证**　退出旧版，将 `KeyHold-v0.7.0-win-x64.zip` 完整解压到新目录，运行 `KeyHold.exe`。请勿混用旧版 DLL。离线指南和示例随包提供。本版通过 97 项 Rust 常规测试、2 项可选测试和 1,983 项 C# 检查。真实游戏输入、独占全屏及跨屏 DPI 切换仍需实测。
 
-**English** · This pre-release limits macros to the foreground Blue Archive window. New points and hand calibration follow the game client area across moves and resolution changes. Restore the original window layout, press F6 in the game, then choose **Convert pixels** and save a copy. Keep the original profile for v0.6.1. Extract the complete Windows x64 ZIP into a new folder.
+**English** · The updated ABI 9 build adds opt-in, in-memory input diagnostics and fixes pause, focus, profile recovery and recording issues. Please download the full ZIP again if you installed the original ABI 8 build. This pre-release limits macros to the foreground Blue Archive window. New points and hand calibration follow the game client area across moves and resolution changes. Restore the original window layout, press F6 in the game, then choose **Convert pixels** and save a copy. Keep the original profile for v0.6.1. Extract the complete Windows x64 ZIP into a new folder.
 
 ## 0.6.1 — 2026-12-26 发布，2026-12-28 更新
 
