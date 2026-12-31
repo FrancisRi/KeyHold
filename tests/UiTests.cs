@@ -640,12 +640,16 @@ internal static partial class UiTests
         string trace = DiagnosticEntry.Format(new[] {
             new DiagnosticEntry { Serial = 4, Sequence = 2, ElapsedUs = 51, Step = 1, Code = 22, A = 27, B = 1, C = 2, D = 5 },
             new DiagnosticEntry { Serial = 5, Code = 8, A = 10, B = (int)WorkerReason.OutsideGame },
-            new DiagnosticEntry { Serial = 6, Code = 5, A = 10, B = 27, D = 100 }
+            new DiagnosticEntry { Serial = 6, Code = 5, A = 10, B = 27, D = 100 },
+            new DiagnosticEntry { Serial = 7, Code = 11, A = 1 },
+            new DiagnosticEntry { Serial = 8, Code = 11, A = 0 }
         });
         Check(trace.Contains("overwritten=3") && trace.Contains("4\t51\t2\t1\t22\tSendInput KeyPulse key=Esc sent=1/2 win32=5")
             && trace.Contains("AutoStartError reason=OutsideGame") && trace.Contains("Action Pulse key=Esc gap_ms=0 due_us~0 late_us=100"),
             "export explains incomplete pulses, errors, timing and overwritten events");
         using var main = new MainForm(true);
+        Check(trace.Contains("MouseHook attached") && trace.Contains("MouseHook detached"),
+            "diagnostics distinguish hook activation and retirement");
         var button = Field<Button>(main, "diagnosticButton");
         var menu = Field<ContextMenuStrip>(main, "diagnosticMenu");
         Check(button.Text == L.T("输入诊断 ▾") && button.Enabled, "diagnostics off by default");

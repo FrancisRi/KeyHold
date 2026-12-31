@@ -370,6 +370,9 @@ struct GameWindow {
 }
 
 struct Windows {
+    module: Handle,
+    mouse_hook: Handle,
+    wake: Handle,
     clock: Instant,
     game: Option<GameWindow>,
 }
@@ -454,7 +457,36 @@ impl Output for Windows {
     }
 }
 
+impl Drop for Windows {
+    fn drop(&mut self) {
+        let _ = self.set_mouse_hook(false);
+    }
+}
+
 impl Platform for Windows {
+    fn set_mouse_hook(&mut self, enabled: bool) -> Result<bool> {
+        if enabled == (self.mouse_hook != 0) {
+            return Ok(false);
+        }
+        if enabled {
+            let hook = unsafe { SetWindowsHookExW(14, Some(mouse_proc), self.module, 0) };
+            if hook == 0 {
+                return Err(Error::MouseHook(unsafe { GetLastError() }));
+            }
+            self.mouse_hook = hook;
+        } else {
+            if unsafe { UnhookWindowsHookEx(self.mouse_hook) } == 0 {
+                let code = unsafe { GetLastError() };
+                const ERROR_INVALID_HOOK_HANDLE: u32 = 1404;
+                if code != ERROR_INVALID_HOOK_HANDLE {
+                    return Err(Error::MouseHook(code));
+                }
+            }
+            self.mouse_hook = 0;
+        }
+        Ok(true)
+    }
+
     fn foreground(&self) -> isize {
         unsafe { GetForegroundWindow() }
     }
@@ -689,7 +721,21 @@ pub(crate) fn service_inputs(worker: &mut Worker<impl Platform>) -> Option<Durat
 
 fn dispatch_input(key: Key, down: bool, point: Point) -> bool {
     let result = catch_unwind(AssertUnwindSafe(|| {
-        STATE.with(|state| route_input(state, key, down, point))
+        STATE.with(|state| {
+            let blocked = route_input(state, key, down, point);
+            // An up that completes the last intercepted pair may arrive inside
+            // the wait, with no queued message or timer to wake the pump.
+            if let Ok(slot) = state.try_borrow() {
+                if let Some(w) = slot.as_ref() {
+                    if w.platform.mouse_hook != 0 && !w.needs_mouse_hook() {
+                        unsafe {
+                            SetEvent(w.platform.wake);
+                        }
+                    }
+                }
+            }
+            blocked
+        })
     }));
     match result {
         Ok(true) => return true,
@@ -950,19 +996,13 @@ fn run(
         let _ = ready.send(Err(unsafe { GetLastError() }));
         return;
     }
-    let mouse = unsafe { SetWindowsHookExW(14, Some(mouse_proc), module, 0) };
-    if mouse == 0 {
-        let error = unsafe { GetLastError() };
-        unsafe {
-            UnhookWindowsHookEx(hook);
-        }
-        let _ = ready.send(Err(error));
-        return;
-    }
     let foreground_watch = ForegroundWatch::new(&wake);
     STATE.with(|state| {
         *state.borrow_mut() = Some(Worker::new(
             Windows {
+                module,
+                mouse_hook: 0,
+                wake: wake.0,
                 clock: Instant::now(),
                 game: None,
             },
@@ -989,7 +1029,6 @@ fn run(
         }
     });
     unsafe {
-        UnhookWindowsHookEx(mouse);
         UnhookWindowsHookEx(hook);
     }
     shared.dead.store(true, Ordering::Release);
@@ -1324,6 +1363,9 @@ fn diagnostics_abi_copies_only_valid_snapshots() {
     let pump = thread::spawn(move || {
         let mut worker = Worker::new(
             Windows {
+                module: 0,
+                mouse_hook: 0,
+                wake: 0,
                 clock: Instant::now(),
                 game: None,
             },
@@ -1370,5 +1412,83 @@ fn diagnostics_abi_copies_only_valid_snapshots() {
         assert_eq!(kh_diagnostics(&runtime, 3, buf.as_mut_ptr(), cap), 0);
         assert_eq!(kh_diagnostics(&runtime, 0, ptr::null_mut(), 0), 0);
         assert_eq!(kh_diagnostics(&runtime, 3, buf.as_mut_ptr(), cap), -2);
+    }
+}
+
+// Verify real hook attachment on a private, non-interactive desktop. No desktop
+// switch, user input, SendInput, or macro plan is involved.
+#[test]
+#[ignore = "optional Win32 test: requires permission to create a private desktop"]
+fn mouse_hook_reopens_on_private_desktop() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn CreateDesktopW(
+            name: *const u16,
+            device: *const u16,
+            mode: *mut c_void,
+            flags: u32,
+            rights: u32,
+            security: *mut c_void,
+        ) -> Handle;
+        fn SetThreadDesktop(desktop: Handle) -> i32;
+        fn GetThreadDesktop(thread_id: u32) -> Handle;
+        fn CloseDesktop(desktop: Handle) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThreadId() -> u32;
+    }
+    struct Desktop(Handle, Handle);
+    impl Drop for Desktop {
+        fn drop(&mut self) {
+            unsafe {
+                SetThreadDesktop(self.0);
+                CloseDesktop(self.1);
+            }
+        }
+    }
+    let tid = unsafe { GetCurrentThreadId() };
+    let original = unsafe { GetThreadDesktop(tid) };
+    assert_ne!(original, 0);
+    let name: Vec<u16> = format!("KeyHoldTest-{}-{tid}", unsafe { GetCurrentProcessId() })
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let handle = unsafe {
+        CreateDesktopW(
+            name.as_ptr(),
+            ptr::null(),
+            ptr::null_mut(),
+            0,
+            0x8b,
+            ptr::null_mut(),
+        )
+    };
+    assert_ne!(handle, 0, "{}", std::io::Error::last_os_error());
+    let _private = Desktop(original, handle);
+    assert_ne!(
+        unsafe { SetThreadDesktop(handle) },
+        0,
+        "{}",
+        std::io::Error::last_os_error()
+    );
+    let mut module = 0;
+    assert_ne!(
+        unsafe { GetModuleHandleExW(0x6, mouse_proc as *const () as *const u16, &mut module) },
+        0
+    );
+    let mut platform = Windows {
+        module,
+        mouse_hook: 0,
+        wake: 0,
+        clock: Instant::now(),
+        game: None,
+    };
+    for _ in 0..100 {
+        assert_eq!(platform.set_mouse_hook(true), Ok(true));
+        assert_eq!(platform.set_mouse_hook(true), Ok(false));
+        assert_ne!(platform.mouse_hook, 0);
+        assert_eq!(platform.set_mouse_hook(false), Ok(true));
+        assert_eq!(platform.mouse_hook, 0);
     }
 }

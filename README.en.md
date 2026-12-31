@@ -6,6 +6,8 @@ KeyHold is a keyboard and mouse macro tool for **Blue Archive on Windows 11 x64*
 
 **[Download v0.7.0 stable for Windows x64](https://github.com/FrancisRi/KeyHold/releases/download/v0.7.0/KeyHold-v0.7.0-win-x64.zip)** · [SHA-256 checksums](https://github.com/FrancisRi/KeyHold/releases/download/v0.7.0/SHA256SUMS.txt) · [Release notes](https://github.com/FrancisRi/KeyHold/releases/tag/v0.7.0)
 
+[Try the v0.7.1 pre-release](https://github.com/FrancisRi/KeyHold/releases/tag/v0.7.1) to test desktop clicks and dragging after the game closes while KeyHold stays open. Input diagnostics remain off by default.
+
 ## Quick start
 
 1. **Extract the full ZIP into a new folder** and run `KeyHold.exe`. KeyHold starts paused and uses the system .NET Framework 4.8 or 4.8.1. When upgrading, exit the old instance from the tray first. Keep the EXE, DLLs and configuration files from the same build together.

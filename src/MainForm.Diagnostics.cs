@@ -37,6 +37,7 @@ namespace KeyHoldMacro
                 + $" reason={(WorkerReason)B} win32={(uint)C} ticket={D}",
             9 => (A switch { 5 => "CapturePoint", 8 => "Recorded", _ => "GameFocused" }) + $" ticket={B}",
             10 => $"WatchdogRelease {Key(A)}",
+            11 => A == 1 ? "MouseHook attached" : "MouseHook detached",
             >= 20 and <= 27 => $"SendInput {Outputs[Code - 20]} key={Key(A)} sent={B}/{C} win32={(uint)D}",
             _ => "Unknown"
         };

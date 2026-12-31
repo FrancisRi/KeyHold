@@ -44,6 +44,7 @@ pub(crate) enum Reason {
     Thread = 29,
     OutsideGame = 30,
     GeometryChanged = 31,
+    MouseHook = 32,
 }
 
 // HWND is pointer-sized; all other fields have explicit widths.
@@ -72,6 +73,10 @@ impl Event {
         event.reason = match error {
             Error::Empty => Reason::Empty,
             Error::NeedsRelease => Reason::NeedsRelease,
+            Error::MouseHook(code) => {
+                event.os_error = code;
+                Reason::MouseHook
+            }
             Error::Mouse(code) => {
                 event.os_error = code;
                 Reason::Mouse
@@ -229,7 +234,11 @@ struct Resize {
     due: Duration,
 }
 
+const MOUSE_BUTTONS: [Key; 5] = [1, 2, 4, 5, 6];
+
 pub(crate) trait Platform: Output {
+    // Only the message pump changes hook lifetime. Return true on a transition.
+    fn set_mouse_hook(&mut self, enabled: bool) -> Result<bool>;
     fn locked_geometry(&self) -> Option<Geometry>;
     fn pid(&self, window: isize) -> u32;
     fn geometry(&self, window: isize) -> Option<Geometry>;
@@ -293,6 +302,7 @@ fn shortcut(
 
 #[cfg(windows)]
 pub(crate) struct HookState {
+    enabled: bool,
     keys: crate::engine::Interception,
     control_down: [bool; 256],
     control_blocked: [bool; 256],
@@ -307,6 +317,12 @@ impl HookState {
     // Project the physical edges in arrival order, including modifiers and the
     // outer press. Do not overwrite a nested up when the outer call returns.
     pub fn edge(&mut self, key: Key, down: bool) -> bool {
+        if down && (key == 1 || (!self.enabled && matches!(key, 2 | 4..=6))) {
+            self.control_blocked[key] = false;
+            self.control_down[key] = false;
+            self.keys.blocked[key] = false;
+            self.keys.down[key] = false;
+        }
         let held = std::mem::replace(&mut self.control_down[key], down);
         let was_down = std::mem::replace(&mut self.keys.down[key], down);
         if !down {
@@ -415,6 +431,7 @@ impl<P: Platform> Worker<P> {
     #[cfg(windows)]
     pub fn hook_state(&self) -> HookState {
         let mut state = HookState {
+            enabled: self.engine.enabled,
             keys: self.engine.interception(),
             control_down: self.control_down,
             control_blocked: self.control_swallowed,
@@ -468,6 +485,31 @@ impl<P: Platform> Worker<P> {
         self.capture_deadline = None;
     }
 
+    fn arm_mouse(&mut self) -> Result<()> {
+        if self.platform.set_mouse_hook(true)? {
+            // A physical drag may have started or ended while detached.
+            for key in MOUSE_BUTTONS {
+                self.engine.reset_mouse_button(key);
+                self.control_down[key] = self.platform.is_down(key);
+                if self.control_down[key] {
+                    self.engine.mark_down(key);
+                }
+            }
+            crate::trace::event(11, [1, 0, 0, 0]);
+        }
+        Ok(())
+    }
+
+    pub fn needs_mouse_hook(&self) -> bool {
+        self.engine.enabled
+            || self.engine.needs_release()
+            || matches!(self.capture, Some(Capture::Point { .. } | Capture::Preset))
+            || self.record_swallowed
+            || MOUSE_BUTTONS
+                .iter()
+                .any(|&k| self.control_swallowed[k] || self.engine.swallowed(k))
+    }
+
     fn begin_capture(&mut self, capture: Capture, ticket: i32) -> Result<()> {
         // Low-level hotkeys can run before previously queued commands are drained.
         if ticket != self.shared.ticket() {
@@ -479,6 +521,9 @@ impl<P: Platform> Worker<P> {
             _ => Reason::KeyCapture,
         };
         self.stop_at(reason as i32, false, ticket)?;
+        if matches!(capture, Capture::Point { .. } | Capture::Preset) {
+            self.arm_mouse()?;
+        }
         self.capture = Some(capture);
         if let Capture::Point { hint, .. } = capture {
             self.observed_window = 0;
@@ -642,6 +687,7 @@ impl<P: Platform> Worker<P> {
         }
         self.engine
             .configure(&mut self.platform, profile.bindings, profile.suppress)?;
+        self.arm_mouse()?;
         for key in 1..256 {
             if self.platform.is_down(key) {
                 self.engine.mark_down(key);
@@ -907,7 +953,16 @@ impl<P: Platform> Worker<P> {
                 let _ = self.engine.stop(&mut self.platform);
             }
         }
-        let maintenance = self.maintenance_deadline();
+        // Never remove a hook inside its callback. Keep it until swallowed downs
+        // receive their matching ups and any program-owned releases succeed.
+        let mut maintenance = self.maintenance_deadline();
+        if !self.needs_mouse_hook() && !self.platform.input_pending() {
+            match self.platform.set_mouse_hook(false) {
+                Ok(true) => crate::trace::event(11, [0, 0, 0, 0]),
+                Ok(false) => (),
+                Err(_) => maintenance = Some(now + MAINTENANCE),
+            }
+        }
         if maintenance.is_none() {
             self.last_maintenance = None;
         }
@@ -931,6 +986,7 @@ impl<P: Platform> Worker<P> {
     pub fn deferred_input(&mut self, key: Key, down: bool, point: Point, blocked: bool) {
         if down && !blocked && (key == 1 || self.hook_state().edge(key, true)) {
             if key == 1 {
+                self.record_swallowed = false;
                 self.engine.physical_left(true);
             } else {
                 self.control_down[key] = true;
@@ -950,6 +1006,19 @@ impl<P: Platform> Worker<P> {
 
     pub fn mouse_button(&mut self, key: Key, down: bool, point: Point) -> bool {
         if key != 1 {
+            // Mouse buttons have no keyboard-style repeat on the desktop.
+            // A lost game up must not eat the next independent click.
+            if down
+                && matches!(key, 2 | 4..=6)
+                && (self.engine.swallowed(key) || self.control_swallowed[key])
+            {
+                self.foreground_changed();
+                if !self.engine.enabled {
+                    self.control_swallowed[key] = false;
+                    self.control_down[key] = false;
+                    self.engine.reset_mouse_button(key);
+                }
+            }
             return self.key(key, down);
         }
         if !down {
@@ -959,9 +1028,13 @@ impl<P: Platform> Worker<P> {
             self.engine.physical_left(false);
             return false;
         }
+        // Any new physical left down starts a new pair, even if the recording
+        // window vanished before the previous up reached the hook.
+        self.record_swallowed = false;
         self.expire_capture();
         let Some(Capture::Point { request, .. }) = self.capture else {
             self.engine.physical_left(true);
+            self.foreground_changed();
             return false;
         };
         let current = self.platform.foreground();
@@ -1162,6 +1235,7 @@ impl<P: Platform> Worker<P> {
         if self.engine.stop(&mut self.platform).is_err() {
             let _ = self.engine.stop(&mut self.platform);
         }
+        let _ = self.platform.set_mouse_hook(false);
     }
 }
 

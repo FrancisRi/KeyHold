@@ -14,7 +14,7 @@ namespace KeyHoldMacro
         SessionChanged = 5, Suspend = 6, ActionPoint = 7, KeyCapture = 8, Focus = 9,
         F8 = 10, F12 = 11, Point = 12, RecordReady = 13, PresetStop = 14, CaptureCancelled = 15, PointBinding = 16, Empty = 20, NeedsRelease = 21, PhysicalKey = 22,
         Mouse = 23, Keyboard = 24, DisplayChanged = 25, OutsideDisplay = 26,
-        Foreground = 27, Cursor = 28, Thread = 29, OutsideGame = 30, GeometryChanged = 31
+        Foreground = 27, Cursor = 28, Thread = 29, OutsideGame = 30, GeometryChanged = 31, MouseHook = 32
     }
 
     internal sealed class WorkerEvent
@@ -376,6 +376,7 @@ namespace KeyHoldMacro
                     foreach (KeyValuePair<string, int> k in KeyCatalog.Keys)
                         if (k.Value == e.Key) return L.F("待点按的 {0} 键正被实体键盘按住，请先松开。", k.Key);
                     return L.F("待点按的 {0} 键正被实体键盘按住，请先松开。", e.Key);
+                case WorkerReason.MouseHook: return L.T("无法启动鼠标监听，请重试。") + new Win32Exception(unchecked((int)e.OsError)).Message;
                 case WorkerReason.Mouse: return L.T("Windows 未完整接受鼠标输入。若目标程序以管理员运行，请以相同权限启动本程序。");
                 case WorkerReason.Keyboard: return L.T("Windows 未接受键盘输入，请检查目标程序权限。");
                 case WorkerReason.DisplayChanged: return L.T("显示器布局已改变，请重新取点。");

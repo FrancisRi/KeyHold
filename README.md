@@ -6,6 +6,8 @@ KeyHold 是一款用于 **《蔚蓝档案》（Blue Archive）** 的键鼠宏工
 
 **[下载 v0.7.0 正式版](https://github.com/FrancisRi/KeyHold/releases/download/v0.7.0/KeyHold-v0.7.0-win-x64.zip)** · [SHA-256 校验文件](https://github.com/FrancisRi/KeyHold/releases/download/v0.7.0/SHA256SUMS.txt) · [发布说明](https://github.com/FrancisRi/KeyHold/releases/tag/v0.7.0)
 
+[试用 v0.7.1 预发布版](https://github.com/FrancisRi/KeyHold/releases/tag/v0.7.1) · 重点验证游戏先退出时，桌面能否正常点击和拖动。输入诊断仍默认关闭。
+
 ## 快速开始
 
 1. **完整解压到新文件夹**，双击 `KeyHold.exe`。程序启动时暂停，使用系统的 .NET Framework 4.8 或 4.8.1。升级前请从托盘退出旧版，保留新包内配套的 EXE、DLL 和配置文件。

@@ -312,6 +312,7 @@ namespace KeyHoldMacro
             { "上次配置无法读取，请重新选择或导入：", "The last profile could not be loaded. Select or import it again: " },
             { "KeyHold：需要处理", "KeyHold: Attention needed" },
             { "Windows 未接受键盘输入，请检查目标程序权限。", "Windows did not accept keyboard input. Check the target app permissions." },
+            { "无法启动鼠标监听，请重试。", "Could not start mouse monitoring. Please retry. " },
             { "Windows 未完整接受鼠标输入。若目标程序以管理员运行，请以相同权限启动本程序。", "Windows did not accept all mouse input. If the target app runs as administrator, run KeyHold with the same privileges." },
             { "目标坐标 ({0}, {1}) 不在当前任何显示器内，请重新取点。", "Target ({0}, {1}) is outside all current displays. Capture the point again." },
             { "显示器布局已改变，请重新取点。", "The display layout has changed. Capture the point again." },

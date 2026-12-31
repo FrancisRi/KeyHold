@@ -9,6 +9,8 @@ use std::time::Duration;
 
 #[derive(Default)]
 struct Fake {
+    mouse_hook: bool,
+    fail_hook: bool,
     time: Duration,
     cursor: Option<Point>,
     foreground: isize,
@@ -116,6 +118,12 @@ impl Output for Fake {
 }
 
 impl Platform for Fake {
+    fn set_mouse_hook(&mut self, enabled: bool) -> Result<bool> {
+        if self.fail_hook {
+            return Err(Error::MouseHook(5));
+        }
+        Ok(std::mem::replace(&mut self.mouse_hook, enabled) != enabled)
+    }
     fn foreground(&self) -> isize {
         self.foreground
     }
@@ -2402,4 +2410,217 @@ fn abandoned_diagnostic_enable_does_not_record() {
     drop(rx);
     w.command(Command::Diagnostics(1, tx));
     assert!(crate::trace::control(3).is_none());
+}
+
+#[test]
+fn first_desktop_click_after_exit_keeps_both_edges() {
+    use crate::windows::route_input;
+    use std::cell::RefCell;
+    for recorded in [false, true] {
+        for missed_up in [false, true] {
+            let mut w = worker();
+            if recorded {
+                w.command(w.shared.request_capture(Capture::Point {
+                    hint: 42,
+                    request: 1,
+                }));
+                w.observe_foreground();
+                assert!(w.mouse_button(1, true, (30, 40)));
+                if !missed_up {
+                    assert!(w.mouse_button(1, false, (30, 40)));
+                }
+            } else {
+                enable(&mut w, simple());
+                assert!(w.key(69, true));
+            }
+            w.platform.game_pid = None;
+            w.platform.foreground = 52;
+            w.platform.hit = Some(52);
+            w.foreground_changed();
+            w.platform.time = ms(300);
+            w.service();
+            w.observe_foreground();
+            if !recorded {
+                assert_eq!(w.platform.events, ["down:100,200", "up"]);
+            }
+            let state = RefCell::new(Some(w));
+            let pair = [true, false].map(|down| route_input(&state, 1, down, (20, 30)));
+            assert_eq!(
+                pair,
+                [false, false],
+                "recorded={recorded} missed_up={missed_up}"
+            );
+        }
+    }
+}
+
+#[test]
+fn desktop_mouse_is_detached_on_exit_even_without_foreground_notification() {
+    for notify in [true, false] {
+        for holding in [true, false] {
+            let mut w = worker_with_foreground_notifications(true);
+            enable(&mut w, simple());
+            assert!(w.platform.mouse_hook);
+            if holding {
+                assert!(w.key(69, true));
+            }
+            w.service();
+            w.platform.game_pid = None;
+            w.platform.foreground = 52;
+            if notify {
+                w.foreground_changed();
+            } else {
+                w.platform.time = ms(260);
+            }
+            w.service();
+            assert!(!w.platform.mouse_hook);
+            assert!(w.platform.locked.is_none());
+            if holding {
+                assert_eq!(w.platform.events, ["down:100,200", "up"]);
+                assert!(w.key(69, false));
+            }
+            w.platform.foreground = 42;
+            w.platform.game_pid = Some(102);
+            w.observe_foreground();
+            let ticket = events(&w).pop().unwrap().ticket;
+            w.command(Command::AutoStart(profile(simple()), 42, ticket));
+            assert_eq!(events(&w)[0].kind, RUNNING);
+            assert!(w.platform.mouse_hook);
+            assert!(w.key(69, true));
+        }
+    }
+}
+
+#[test]
+fn fresh_desktop_mouse_press_must_not_inherit_a_lost_game_up() {
+    for key in [2, 4, 5, 6] {
+        let mut w = worker();
+        enable(
+            &mut w,
+            HashMap::from([(key, vec![action(Kind::PulseClick, 1, 16), repeat()])]),
+        );
+        assert!(w.mouse_button(key, true, (100, 200)));
+        w.platform.game_pid = None;
+        w.platform.foreground = 52;
+        w.foreground_changed();
+        w.service();
+        assert!(w.platform.mouse_hook); // still awaiting the original up
+        assert!(!w.mouse_button(key, true, (1, 1)));
+        assert!(!w.mouse_button(key, false, (1, 1)));
+        w.service();
+        assert!(!w.platform.mouse_hook);
+    }
+}
+
+#[test]
+fn mouse_hook_stays_only_until_the_real_release_or_cleanup() {
+    for key in [1, 2, 4, 5, 6] {
+        let mut w = worker();
+        assert!(!w.platform.mouse_hook);
+        let capture = if key == 1 {
+            Capture::Point {
+                hint: 42,
+                request: 1,
+            }
+        } else {
+            Capture::Preset
+        };
+        w.command(w.shared.request_capture(capture));
+        w.service();
+        assert!(w.platform.mouse_hook);
+        assert!(w.mouse_button(key, true, (10, 10)));
+        press(&mut w, 0x7b);
+        w.service();
+        assert!(w.platform.mouse_hook);
+        assert!(w.mouse_button(key, false, (10, 10)));
+        w.service();
+        assert!(!w.platform.mouse_hook);
+    }
+    let mut w = worker();
+    enable(&mut w, simple());
+    w.key(69, true);
+    w.platform.foreground = 0;
+    w.platform.fail_mouse_up = true;
+    w.foreground_changed();
+    w.service();
+    assert!(w.platform.mouse_hook);
+    w.platform.fail_mouse_up = false;
+    w.platform.time = ms(50);
+    w.service();
+    assert!(!w.platform.mouse_hook);
+    assert_eq!(w.platform.events.last().unwrap(), "up");
+}
+
+#[test]
+fn mouse_hooks_fail_closed_retry_and_trace_without_recording_desktop_clicks() {
+    use crate::trace::control;
+    let mut w = worker();
+    w.platform.fail_hook = true;
+    w.command(Command::Start(profile(simple()), 42, w.shared.ticket()));
+    let fail = events(&w).pop().unwrap();
+    assert_eq!(
+        (fail.kind, fail.reason, fail.os_error),
+        (ERROR, Reason::MouseHook as i32, 5)
+    );
+    assert!(!w.platform.mouse_hook && w.platform.locked.is_none());
+    assert!(!w.key(69, true));
+    assert!(!w.key(69, false));
+    assert!(w.platform.events.is_empty());
+    w.platform.fail_hook = false;
+    control(1).unwrap();
+    enable(&mut w, simple());
+    press(&mut w, 0x7b);
+    w.platform.fail_hook = true;
+    assert!(w.service().is_some());
+    assert!(w.platform.mouse_hook);
+    w.platform.fail_hook = false;
+    w.service();
+    assert!(!w.platform.mouse_hook);
+    assert_eq!(
+        control(3)
+            .unwrap()
+            .iter()
+            .filter(|e| e.code == 11)
+            .map(|e| e.data[0])
+            .collect::<Vec<_>>(),
+        [1, 0]
+    );
+    control(0).unwrap();
+}
+
+#[test]
+fn detaching_and_rearming_resamples_physical_left_without_synthetic_up() {
+    let mut w = worker();
+    enable(&mut w, simple());
+    w.mouse_button(1, true, (1, 2));
+    press(&mut w, 0x7b);
+    w.service();
+    assert!(!w.platform.mouse_hook);
+    // Physical up while detached is intentionally invisible to KeyHold.
+    enable(&mut w, simple());
+    press(&mut w, 69);
+    assert_eq!(w.platform.events, ["down:100,200", "up"]);
+    press(&mut w, 0x7b);
+    w.service();
+    w.platform.physical = Some(1);
+    enable(&mut w, simple());
+    press(&mut w, 69);
+    assert_eq!(w.platform.events, ["down:100,200", "up"]);
+}
+
+#[test]
+fn lost_record_up_does_not_block_a_nested_desktop_click() {
+    let mut w = worker();
+    w.command(w.shared.request_capture(Capture::Point {
+        hint: 42,
+        request: 1,
+    }));
+    assert!(w.mouse_button(1, true, (100, 100)));
+    let mut projection = w.hook_state();
+    for down in [true, false] {
+        assert!(!projection.edge(1, down));
+        w.deferred_input(1, down, (1, 1), false);
+    }
+    w.service();
+    assert!(!w.platform.mouse_hook);
 }

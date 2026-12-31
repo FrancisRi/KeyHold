@@ -48,7 +48,7 @@ footer{text-align:center;padding:8px}#mobile{display:none}
 </aside>
 <main>
 <header>
-<div class="eyebrow">KEYHOLD　/　v0.7.0 · 正式版 · 游戏前台自动启停</div>
+<div class="eyebrow">KEYHOLD　/　v0.7.1 · 预发布版 · 游戏退出后的鼠标清理</div>
 <h1>功能与使用指南</h1>
 <p>默认按一下 Q 选第 1 张牌。想连续出这张牌，就把鼠标移到目标上，按住数字键 1。要用 Q、W、E 最速出牌，请先导入战斗示例或自行绑定。</p>
 <div class="shortcuts"><span><kbd>F6</kbd>记录候选点</span><span><kbd>F8</kbd>启用 / 暂停</span><span><kbd>F12</kbd>紧急停止</span></div>
@@ -56,7 +56,7 @@ footer{text-align:center;padding:8px}#mobile{display:none}
 <div id="mobile"><a href="#first"><span>01</span>首次使用</a><a href="#keys"><span>02</span>默认键位</a><a href="#play"><span>03</span>出牌与暂停</a><a href="#timing"><span>04</span>最速出牌时序</a><a href="#record"><span>05</span>取点与录制</a><a href="#hand"><span>06</span>手牌定点</a><a href="#custom"><span>07</span>自定义宏</a><a href="#example"><span>08</span>战斗示例与保存</a><a href="#help"><span>09</span>后台与排查</a></div>
 <section id="first"><h2><span>01</span>第一次使用</h2>
 <ol>
-<li><b>打开程序。</b>退出旧版，把便携包完整解压到新目录，双击 <code>KeyHold.exe</code>。本次更新采用 ABI 6，请同时更新 <code>keyhold_worker.dll</code>，保留同目录的其他文件。程序启动时显示「已暂停」。</li>
+<li><b>打开程序。</b>退出旧版，把便携包完整解压到新目录，双击 <code>KeyHold.exe</code>。本版使用 ABI 9，请同时更新 <code>keyhold_worker.dll</code>，保留同目录的其他文件。程序启动时显示「已暂停」。</li>
 <li><b>检查键位。</b>新配置默认勾选「启用战斗预设」，表格留空也能用。打开「预设按键」核对当前设置。下文以出厂键位和游戏里数字键 1～5 对应技能 1～5 为例。</li>
 <li><b>切到 <code>BlueArchive.exe</code> 游戏窗口，等待自动启用。</b>听到两声上行短音后，在可安全试用的场景按一下 <kbd>Q</kbd>，游戏应收到一次数字键 <kbd>1</kbd>。程序不会替你点击目标。</li>
 <li><b>试一次连续出牌。</b>把鼠标放在想释放技能的位置，按住 <kbd>1</kbd>，程序重复选第 1 张牌并点击。松开停止。再按 <kbd>F8</kbd> 暂停宏。</li>
@@ -257,6 +257,8 @@ footer{text-align:center;padding:8px}#mobile{display:none}
 <li><b>状态提示音。</b>默认开启。两声上行表示已启用，两声下行表示已暂停，三声下行是急停，低高低三声表示错误。点「试听提示音」依次试听，不会启动宏。</li>
 <li><b>语言和外观。</b>右上角可切换简体中文和 English，窗口跟随系统深浅主题。语言和声音选择跨配置保留。切换语言会重新打开窗口，请先处理候选点和未保存的修改。</li>
 </ul>
+<h3>游戏先退出时的鼠标清理</h3>
+<p>游戏失焦或退出后，KeyHold 在释放输入并处理完已拦截的鼠标抬起事件后卸载鼠标钩子。请保持 KeyHold 在托盘运行，检查桌面的点击、右键和拖动。若只能点击任务栏，请先按 F12。若已开启诊断，请尽量在退出 KeyHold 前导出记录。<code>MouseHook attached</code> 和 <code>MouseHook detached</code> 分别表示钩子安装和卸载成功。</p>
 <h3>原生输入诊断（ABI 9）</h3>
 <p>默认关闭。在暂停状态下点击「输入诊断」→「开启诊断（仅本次运行）」。回游戏复现后尽快暂停，从「诊断中」菜单导出文本。内存只保留最近 4,096 条宏和控制事件。关闭诊断或退出会清空记录。导出文件含宏键位和时序，不含普通打字、光标坐标和窗口标题。</p>
 <p>检查双 Esc 时，在同一个 sequence 下寻找两条 <code>KeyPulse key=Esc sent=2/2</code>。每条代表 Windows 接受了一次按下和抬起。游戏是否识别仍需实测。若只出现一次，请查看随后是否有跳过、接管或暂停记录。</p>

@@ -31,6 +31,7 @@ pub(crate) enum Error {
     Empty,
     NeedsRelease,
     Mouse(u32),
+    MouseHook(u32),
     Keyboard(u32),
     DisplayChanged,
     OutsideDisplay(Point),
@@ -221,6 +222,13 @@ impl Engine {
             blocked: self.swallowed,
             bindings: (self.enabled && self.suppress).then(|| Rc::clone(&self.bindings)),
         }
+    }
+
+    // Called while stopped. A fresh physical mouse press supersedes a missing up.
+    pub fn reset_mouse_button(&mut self, key: Key) {
+        debug_assert!(matches!(key, 1 | 2 | 4..=6));
+        self.down[key] = false;
+        self.swallowed[key] = false;
     }
 
     pub fn mark_down(&mut self, key: Key) {

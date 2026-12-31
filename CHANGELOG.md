@@ -1,5 +1,15 @@
 # 更新记录
 
+## 0.7.1 — 2026-12-31 预发布
+
+**游戏退出后的鼠标清理**　KeyHold 启动暂停时不安装鼠标钩子。启用宏、单击录点或录入预设按键时按需安装。游戏失焦、退出或暂停后，处理完待释放的输入和已拦截的鼠标抬起事件就卸载钩子。修复丢失抬起事件后，下一次桌面点击可能被拦截的问题。F6、F8、F12 全局快捷键仍可用。
+
+**输入诊断**　新增 `MouseHook attached` 和 `MouseHook detached` 记录。默认关闭，可在暂停时手动开关，仅本次运行生效。
+
+**安装与复测**　退出旧版，将 `KeyHold-v0.7.1-win-x64.zip` 完整解压到新目录，运行 `KeyHold.exe`。保留原有配置，原生接口仍为 ABI 9。请让游戏先退出，保持 KeyHold 在托盘运行，检查桌面和其他窗口的单击、右键与拖动。「只能点击任务栏」的完整现象仍需实机验证。
+
+**English** · KeyHold now installs the mouse hook on demand and removes it after pending releases and intercepted button pairs finish. A missed button-up no longer causes the next desktop click to inherit the old interception. Optional diagnostics log hook attachment and removal and remain off by default. Extract the full ZIP into a new folder. Please test desktop clicks and dragging after closing the game with KeyHold still running.
+
 ## 0.7.0 — 2026-12-28 预发布，2026-12-29 正式发布
 
 **更新提醒**　正式版沿用通过实机测试的 ABI 9 程序。本次重新打包只更新了文档，压缩包的 SHA-256 随之变化。已安装 ABI 9 的用户无需重新安装。使用首版 v0.7.0（ABI 8）的用户请重新下载并整包解压到新目录，避免混用新旧 EXE 和 DLL。个人配置沿用原目录。
